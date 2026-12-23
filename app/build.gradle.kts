@@ -13,8 +13,8 @@ android {
         applicationId = "com.camshooter.mvp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-mvp"
+        versionCode = 2
+        versionName = "0.2.0-pose-mvp"
     }
 
     buildTypes {
@@ -75,9 +75,14 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
+    // ML Kit Pose Detection (100% on-device / offline para detectar persona real sin QR)
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
+
+    // ML Kit Barcode + ZXing (usados UNICAMENTE en el Lobby para conectar rapido a la IP del Host)
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.zxing:core:3.5.3")
 
+    // Ktor Server + Client WebSockets (Host-Client local sin servidores en la nube)
     val ktorVersion = "2.3.12"
     implementation("io.ktor:ktor-server-core:$ktorVersion")
     implementation("io.ktor:ktor-server-cio:$ktorVersion")

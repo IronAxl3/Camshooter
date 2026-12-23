@@ -3,7 +3,9 @@ package com.camshooter.mvp.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.camshooter.mvp.model.RoomSnapshot
+import com.camshooter.mvp.model.ShirtColor
 import com.camshooter.mvp.vision.QrGenerator
 
 @Composable
@@ -44,13 +47,16 @@ fun LobbyScreen(
     myPlayerId: String?,
     snapshot: RoomSnapshot,
     errorText: String?,
-    onCreateHost: (String) -> Unit,
-    onJoinRoom: (String, String) -> Unit,
+    onCreateHost: (String, ShirtColor) -> Unit,
+    onJoinRoom: (String, String, ShirtColor) -> Unit,
     onStartMatch: () -> Unit,
     onToggleAntiCheat: (Boolean) -> Unit,
+    onToggleHeadshotsOnly: (Boolean) -> Unit,
+    onChangeShirtColor: (ShirtColor) -> Unit,
     onDisconnect: () -> Unit
 ) {
     var playerName by remember { mutableStateOf("Jugador") }
+    var selectedColor by remember { mutableStateOf(ShirtColor.BLACK) }
     var joinUrl by remember { mutableStateOf("ws://192.168.43.1:8080/game") }
     var showScanner by remember { mutableStateOf(false) }
 
@@ -61,7 +67,7 @@ fun LobbyScreen(
             onQrScanned = { scanned ->
                 joinUrl = scanned
                 showScanner = false
-                onJoinRoom(scanned, playerName)
+                onJoinRoom(scanned, playerName, selectedColor)
             },
             onDismiss = { showScanner = false }
         )
@@ -76,18 +82,76 @@ fun LobbyScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "CAMSHOOTER // MVP RED LOCAL",
+            text = "CAMSHOOTER // DETECCION HUMANA",
             color = Color(0xFF00FF88),
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             fontSize = 18.sp
         )
         Text(
-            text = "Sin servidores externos. Conecta ambos celulares al mismo Wi-Fi o Hotspot.",
+            text = "Cero QR de disparo, cero servidores. Apunta directamente a la persona real.",
             color = Color(0xFF8B949E),
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp
         )
+
+        // Selector de color de polo/camiseta (util en partidas de 3+ jugadores)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF11161C))
+                .border(1.dp, Color(0xFF26303D))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "COLOR DE TU POLO / CASACA (${selectedColor.label.uppercase()})",
+                color = Color(0xFFC9D1D9),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "En 1 vs. 1 es automatico; con 3+ jugadores distingue a quien disparaste.",
+                color = Color(0xFF8B949E),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp
+            )
+            val rows = ShirtColor.entries.chunked(4)
+            rows.forEach { rowColors ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowColors.forEach { c ->
+                        val isSel = c == selectedColor
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(Color(c.previewHex))
+                                .border(
+                                    width = if (isSel) 2.5.dp else 1.dp,
+                                    color = if (isSel) Color(0xFF00FF88) else Color(0xFF444C56)
+                                )
+                                .clickable {
+                                    selectedColor = c
+                                    if (connected) onChangeShirtColor(c)
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val textCol = if (c == ShirtColor.WHITE || c == ShirtColor.YELLOW) Color.Black else Color.White
+                            Text(
+                                text = c.label.take(4).uppercase(),
+                                color = textCol,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         if (!connected) {
             Column(
@@ -107,7 +171,7 @@ fun LobbyScreen(
                 )
 
                 Button(
-                    onClick = { onCreateHost(playerName) },
+                    onClick = { onCreateHost(playerName, selectedColor) },
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C86F))
                 ) {
@@ -123,7 +187,7 @@ fun LobbyScreen(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("UNIRSE A UNA SALA EXISTENTE", color = Color(0xFFC9D1D9), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                Text("UNIRSE A UNA SALA EN TU WI-FI / HOTSPOT", color = Color(0xFFC9D1D9), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                 OutlinedTextField(
                     value = joinUrl,
                     onValueChange = { joinUrl = it },
@@ -135,7 +199,7 @@ fun LobbyScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { onJoinRoom(joinUrl.trim(), playerName) },
+                        onClick = { onJoinRoom(joinUrl.trim(), playerName, selectedColor) },
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("CONECTAR IP", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
@@ -144,13 +208,13 @@ fun LobbyScreen(
                         onClick = { showScanner = true },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("ESCANEAR QR", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        Text("ESCANEAR SALA", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     }
                 }
             }
         } else {
             if (isHost) {
-                val roomQr = remember(hostWsUrl) { QrGenerator.generateBitmap(hostWsUrl, 420) }
+                val roomQr = remember(hostWsUrl) { QrGenerator.generateBitmap(hostWsUrl, 400) }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -162,14 +226,36 @@ fun LobbyScreen(
                 ) {
                     Text("SALA ACTIVA (HOST)", color = Color(0xFF00FF88), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                     Text(hostWsUrl, color = Color(0xFFE6EDF3), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    Text(
+                        text = "Solo para unirse rapido al Wi-Fi (no se usa al disparar)",
+                        color = Color(0xFF8B949E),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp
+                    )
                     Image(
                         bitmap = roomQr.asImageBitmap(),
-                        contentDescription = "QR de sala",
+                        contentDescription = "QR conexion Wi-Fi",
                         modifier = Modifier
-                            .size(180.dp)
+                            .size(165.dp)
                             .background(Color.White)
                             .padding(6.dp)
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Solo disparos a la cabeza",
+                            color = Color(0xFFFFD166),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                        Switch(
+                            checked = snapshot.headshotsOnly,
+                            onCheckedChange = onToggleHeadshotsOnly
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -196,42 +282,6 @@ fun LobbyScreen(
                 }
             }
 
-            myPlayerId?.let { pid ->
-                val targetCode = QrGenerator.targetCodeFor(pid)
-                val targetBitmap = remember(targetCode) { QrGenerator.generateBitmap(targetCode, 420) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF11161C))
-                        .border(1.dp, Color(0xFF26303D))
-                        .padding(14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        "TU QR OBJETIVO: $targetCode",
-                        color = Color(0xFFFFD166),
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        "Los rivales apuntan a este codigo para registrarte impacto.",
-                        color = Color(0xFF8B949E),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
-                    )
-                    Image(
-                        bitmap = targetBitmap.asImageBitmap(),
-                        contentDescription = "QR objetivo del jugador",
-                        modifier = Modifier
-                            .size(160.dp)
-                            .background(Color.White)
-                            .padding(6.dp)
-                    )
-                }
-            }
-
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -248,8 +298,9 @@ fun LobbyScreen(
                     fontSize = 12.sp
                 )
                 snapshot.players.forEach { p ->
+                    val shirt = ShirtColor.fromId(p.shirtColorId)
                     Text(
-                        text = "[${p.id}] ${p.name} | K:${p.kills} D:${p.deaths}",
+                        text = "[${p.id}] ${p.name} (${shirt.label}) | K:${p.kills} D:${p.deaths}",
                         color = if (p.id == myPlayerId) Color(0xFF00FF88) else Color(0xFFE6EDF3),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp

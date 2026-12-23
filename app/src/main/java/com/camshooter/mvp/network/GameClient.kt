@@ -4,6 +4,7 @@ import com.camshooter.mvp.model.GameJson
 import com.camshooter.mvp.model.MsgType
 import com.camshooter.mvp.model.NetMessage
 import com.camshooter.mvp.model.RoomSnapshot
+import com.camshooter.mvp.model.ShirtColor
 import com.camshooter.mvp.model.Weapon
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
@@ -29,6 +30,7 @@ import kotlinx.serialization.encodeToString
 data class HitFeedbackEvent(
     val shooterId: String,
     val targetId: String,
+    val hitZone: String,
     val damage: Int
 )
 
@@ -59,7 +61,7 @@ class GameClient {
     )
     val hitEvents = _hitEvents.asSharedFlow()
 
-    fun connect(wsUrl: String, playerName: String) {
+    fun connect(wsUrl: String, playerName: String, shirtColor: ShirtColor) {
         disconnect()
         _error.value = null
         socketJob = scope.launch {
@@ -67,7 +69,13 @@ class GameClient {
                 httpClient.webSocket(urlString = wsUrl) {
                     activeSession = this
                     _connected.value = true
-                    sendMessage(NetMessage(type = MsgType.JOIN, playerName = playerName))
+                    sendMessage(
+                        NetMessage(
+                            type = MsgType.JOIN,
+                            playerName = playerName,
+                            shirtColorId = shirtColor.id
+                        )
+                    )
 
                     for (frame in incoming) {
                         if (frame is Frame.Text) {
@@ -87,8 +95,9 @@ class GameClient {
                                     val s = msg.playerId
                                     val t = msg.targetId
                                     val d = msg.damage ?: 0
+                                    val z = msg.hitZone ?: "TORSO"
                                     if (s != null && t != null) {
-                                        _hitEvents.tryEmit(HitFeedbackEvent(s, t, d))
+                                        _hitEvents.tryEmit(HitFeedbackEvent(s, t, z, d))
                                     }
                                 }
                             }
@@ -118,22 +127,36 @@ class GameClient {
         NetMessage(type = MsgType.SET_ANTICHEAT, strictAntiCheat = enabled)
     )
 
+    fun setHeadshotsOnly(enabled: Boolean) = sendAsync(
+        NetMessage(type = MsgType.SET_HEADSHOTS_ONLY, headshotsOnly = enabled)
+    )
+
+    fun setShirtColor(color: ShirtColor) = sendAsync(
+        NetMessage(type = MsgType.SET_SHIRT_COLOR, shirtColorId = color.id)
+    )
+
     fun switchWeapon(weapon: Weapon) = sendAsync(
         NetMessage(type = MsgType.SWITCH_WEAPON, weaponId = weapon.id)
     )
 
     fun sendShot(
         weapon: Weapon,
-        targetId: String?,
+        hitZone: String,
         accuracyFactor: Float,
-        targetSizeNorm: Float
+        bodyScaleNorm: Float,
+        sampleHue: Float?,
+        sampleSat: Float?,
+        sampleVal: Float?
     ) = sendAsync(
         NetMessage(
             type = MsgType.SHOOT,
             weaponId = weapon.id,
-            targetId = targetId,
+            hitZone = hitZone,
             accuracyFactor = accuracyFactor,
-            targetSizeNorm = targetSizeNorm
+            bodyScaleNorm = bodyScaleNorm,
+            sampleHue = sampleHue,
+            sampleSat = sampleSat,
+            sampleVal = sampleVal
         )
     )
 

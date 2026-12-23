@@ -1,10 +1,12 @@
 package com.camshooter.mvp.network
 
 import com.camshooter.mvp.model.GameJson
+import com.camshooter.mvp.model.HitZone
 import com.camshooter.mvp.model.MsgType
 import com.camshooter.mvp.model.NetMessage
 import com.camshooter.mvp.model.PlayerState
 import com.camshooter.mvp.model.RoomSnapshot
+import com.camshooter.mvp.model.ShirtColor
 import com.camshooter.mvp.model.Weapon
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
@@ -48,6 +50,7 @@ class LocalGameServer(private val port: Int = 8080) {
     private var nextPlayerNumber = 1
     private var matchActive = false
     private var strictAntiCheat = true
+    private var headshotsOnly = false
     private var lastEvent = "Esperando jugadores..."
     private var winnerName: String? = null
     private val killsToWin = 5
@@ -74,12 +77,22 @@ class LocalGameServer(private val port: Int = 8080) {
 
                                 when (msg.type) {
                                     MsgType.JOIN -> {
-                                        assignedId = handleJoin(msg.playerName.orEmpty(), this)
+                                        assignedId = handleJoin(
+                                            msg.playerName.orEmpty(),
+                                            msg.shirtColorId,
+                                            this
+                                        )
                                     }
                                     MsgType.START_MATCH -> handleStartMatch()
                                     MsgType.RESET_MATCH -> handleResetMatch()
                                     MsgType.SET_ANTICHEAT -> {
                                         handleSetAntiCheat(msg.strictAntiCheat ?: true)
+                                    }
+                                    MsgType.SET_HEADSHOTS_ONLY -> {
+                                        handleSetHeadshotsOnly(msg.headshotsOnly ?: false)
+                                    }
+                                    MsgType.SET_SHIRT_COLOR -> {
+                                        assignedId?.let { handleSetShirtColor(it, msg.shirtColorId) }
                                     }
                                     MsgType.SWITCH_WEAPON -> {
                                         assignedId?.let { handleSwitchWeapon(it, msg.weaponId) }
@@ -111,6 +124,7 @@ class LocalGameServer(private val port: Int = 8080) {
 
     private suspend fun handleJoin(
         rawName: String,
+        shirtColorId: String?,
         session: DefaultWebSocketServerSession
     ): String {
         val id: String
@@ -118,9 +132,10 @@ class LocalGameServer(private val port: Int = 8080) {
         mutex.withLock {
             id = "P${nextPlayerNumber++}"
             name = rawName.trim().ifEmpty { "Jugador $id" }.take(14)
+            val color = ShirtColor.fromId(shirtColorId)
             clients[id] = ConnectedClient(
                 id = id,
-                state = PlayerState(id = id, name = name),
+                state = PlayerState(id = id, name = name, shirtColorId = color.id),
                 session = session
             )
             lastEvent = "$name ($id) entro a la sala"
@@ -157,7 +172,8 @@ class LocalGameServer(private val port: Int = 8080) {
                 c.state = c.state.copy(hp = 100, alive = true, kills = 0, deaths = 0, respawnInSec = 0)
                 c.lastShotMs = 0L
             }
-            lastEvent = "Partida iniciada (primero a $killsToWin bajas)"
+            val modeTxt = if (headshotsOnly) "SOLO CABEZA" else "CUERPO COMPLETO"
+            lastEvent = "Partida iniciada ($modeTxt | a $killsToWin bajas)"
         }
         broadcastState()
     }
@@ -178,6 +194,23 @@ class LocalGameServer(private val port: Int = 8080) {
         mutex.withLock {
             strictAntiCheat = enabled
             lastEvent = if (enabled) "Anti-trampa estricto: ACTIVO" else "Anti-trampa estricto: DESACTIVADO"
+        }
+        broadcastState()
+    }
+
+    private suspend fun handleSetHeadshotsOnly(enabled: Boolean) {
+        mutex.withLock {
+            headshotsOnly = enabled
+            lastEvent = if (enabled) "Regla: SOLO DISPAROS A LA CABEZA" else "Regla: Cabeza x2 / Torso x1 / Extremidad x0.65"
+        }
+        broadcastState()
+    }
+
+    private suspend fun handleSetShirtColor(playerId: String, shirtColorId: String?) {
+        val color = ShirtColor.fromId(shirtColorId)
+        mutex.withLock {
+            val client = clients[playerId] ?: return
+            client.state = client.state.copy(shirtColorId = color.id)
         }
         broadcastState()
     }
@@ -206,25 +239,57 @@ class LocalGameServer(private val port: Int = 8080) {
             if (now - shooter.lastShotMs < minInterval) return
             shooter.lastShotMs = now
 
-            val targetId = msg.targetId ?: return
-            if (targetId == shooterId) return
-            val target = clients[targetId] ?: return
-            if (!target.state.alive) return
+            val zone = msg.hitZone ?: HitZone.NONE
+            if (zone == HitZone.NONE) return
+            if (headshotsOnly && zone != HitZone.HEAD) return
 
-            val accuracy = (msg.accuracyFactor ?: 1.0f).coerceIn(0.35f, 1.0f)
-            val sizeNorm = (msg.targetSizeNorm ?: 0.14f).coerceIn(0.03f, 0.50f)
+            val aliveOpponents = clients.values.filter { it.id != shooterId && it.state.alive }
+            if (aliveOpponents.isEmpty()) return
+
+            // En 1 vs 1 no hace falta identificar color; con 3+ jugadores se resuelve por color de prenda en el torso
+            val target = if (aliveOpponents.size == 1) {
+                aliveOpponents.first()
+            } else {
+                val h = msg.sampleHue
+                val s = msg.sampleSat
+                val v = msg.sampleVal
+                if (h != null && s != null && v != null) {
+                    aliveOpponents.minByOrNull { opp ->
+                        ShirtColor.fromId(opp.state.shirtColorId).distanceToSample(h, s, v)
+                    } ?: aliveOpponents.first()
+                } else {
+                    aliveOpponents.first()
+                }
+            }
+
+            val zoneMultiplier = when (zone) {
+                HitZone.HEAD -> 2.0f
+                HitZone.TORSO -> 1.0f
+                HitZone.LIMB -> 0.65f
+                else -> 0f
+            }
+
+            val accuracy = (msg.accuracyFactor ?: 1.0f).coerceIn(0.45f, 1.0f)
+            val bodyScale = (msg.bodyScaleNorm ?: 0.22f).coerceIn(0.05f, 0.75f)
 
             val distanceMultiplier = if (weapon.closeRangeBonus) {
-                (sizeNorm / 0.16f).coerceIn(0.30f, 1.15f)
+                // Escopeta: maxima letalidad cuando los hombros ocupan buena parte del encuadre
+                (bodyScale / 0.24f).coerceIn(0.28f, 1.25f)
             } else if (weapon == Weapon.RIFLE) {
                 1.0f
             } else {
-                (0.75f + sizeNorm * 1.2f).coerceIn(0.75f, 1.05f)
+                (0.75f + bodyScale * 0.9f).coerceIn(0.75f, 1.05f)
             }
 
-            val damage = (weapon.baseDamage * accuracy * distanceMultiplier)
+            val damage = (weapon.baseDamage * zoneMultiplier * accuracy * distanceMultiplier)
                 .roundToInt()
-                .coerceAtLeast(5)
+                .coerceAtLeast(6)
+
+            val zoneLabel = when (zone) {
+                HitZone.HEAD -> "CABEZA"
+                HitZone.TORSO -> "TORSO"
+                else -> "EXTREMIDAD"
+            }
 
             val newHp = (target.state.hp - damage).coerceAtLeast(0)
             if (newHp == 0) {
@@ -240,13 +305,13 @@ class LocalGameServer(private val port: Int = 8080) {
                 if (newKills >= killsToWin) {
                     matchActive = false
                     winnerName = shooter.state.name
-                    lastEvent = "${shooter.state.name} gano la partida con ${weapon.displayName}"
+                    lastEvent = "${shooter.state.name} gano la partida ($zoneLabel - ${weapon.displayName})"
                 } else {
-                    lastEvent = "${shooter.state.name} elimino a ${target.state.name} (${weapon.shortLabel})"
+                    lastEvent = "${shooter.state.name} elimino a ${target.state.name} [$zoneLabel/${weapon.shortLabel}]"
                 }
             } else {
                 target.state = target.state.copy(hp = newHp)
-                lastEvent = "${shooter.state.name} impacto a ${target.state.name} (-$damage)"
+                lastEvent = "${shooter.state.name} -> ${target.state.name} [$zoneLabel -$damage]"
             }
 
             hitNotification = NetMessage(
@@ -254,6 +319,7 @@ class LocalGameServer(private val port: Int = 8080) {
                 playerId = shooter.id,
                 targetId = target.id,
                 weaponId = weapon.id,
+                hitZone = zone,
                 damage = damage
             )
         }
@@ -307,6 +373,7 @@ class LocalGameServer(private val port: Int = 8080) {
         RoomSnapshot(
             matchActive = matchActive,
             strictAntiCheat = strictAntiCheat,
+            headshotsOnly = headshotsOnly,
             players = clients.values.map { it.state },
             lastEvent = lastEvent,
             winnerName = winnerName

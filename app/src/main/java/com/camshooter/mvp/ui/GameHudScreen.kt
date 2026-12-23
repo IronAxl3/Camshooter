@@ -6,7 +6,6 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,11 +48,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.camshooter.mvp.feedback.TacticalFeedback
+import com.camshooter.mvp.model.HitZone
 import com.camshooter.mvp.model.RoomSnapshot
 import com.camshooter.mvp.model.Weapon
-import com.camshooter.mvp.vision.DetectedTarget
-import com.camshooter.mvp.vision.QrGenerator
-import com.camshooter.mvp.vision.TargetAnalyzer
+import com.camshooter.mvp.vision.PoseTargetAnalyzer
+import com.camshooter.mvp.vision.PoseTargetLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
@@ -66,10 +64,11 @@ fun GameHudScreen(
     snapshot: RoomSnapshot,
     warningText: String?,
     hitMarkerTrigger: Int,
+    lastHitWasHeadshot: Boolean,
     damageFlashTrigger: Int,
     feedback: TacticalFeedback,
     onSwitchWeapon: (Weapon) -> Unit,
-    onShoot: (Weapon, String?, Float, Float) -> Unit,
+    onShoot: (Weapon, String, Float, Float, Float?, Float?, Float?) -> Unit,
     onExitToLobby: () -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -80,9 +79,8 @@ fun GameHudScreen(
     var ammo by remember { mutableIntStateOf(currentWeapon.magSize) }
     var reloading by remember { mutableStateOf(false) }
     var lastShotMs by remember { mutableLongStateOf(0L) }
-    var showMyQrOverlay by remember { mutableStateOf(false) }
 
-    var detectedTargets by remember { mutableStateOf<List<DetectedTarget>>(emptyList()) }
+    var latestPose by remember { mutableStateOf<PoseTargetLock?>(null) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
 
     var showHitMarker by remember { mutableStateOf(false) }
@@ -112,12 +110,9 @@ fun GameHudScreen(
 
     val executor = remember { Executors.newSingleThreadExecutor() }
     val analyzer = remember {
-        TargetAnalyzer(
-            mode = TargetAnalyzer.Mode.GAME_TARGETS,
-            onTargetsUpdated = { list ->
-                detectedTargets = list.filter { it.playerId != myPlayerId }
-            }
-        )
+        PoseTargetAnalyzer { lock ->
+            latestPose = lock
+        }
     }
 
     DisposableEffect(Unit) {
@@ -128,9 +123,11 @@ fun GameHudScreen(
     }
 
     val now = System.currentTimeMillis()
-    val lockedTarget = detectedTargets
-        .filter { now - it.timestampMs <= 400L && it.distFromCenterNorm <= currentWeapon.spreadRadiusNorm }
-        .minByOrNull { it.distFromCenterNorm }
+    val freshPose = latestPose?.takeIf { now - it.timestampMs <= 350L }
+    val (aimedZone, _) = freshPose?.evaluateAim(
+        spreadRadiusNorm = currentWeapon.spreadRadiusNorm,
+        headshotsOnly = snapshot.headshotsOnly
+    ) ?: (HitZone.NONE to 0f)
 
     fun triggerReload() {
         if (reloading || ammo == currentWeapon.magSize) return
@@ -155,22 +152,30 @@ fun GameHudScreen(
         ammo -= 1
         feedback.onShoot()
 
-        val freshTarget = detectedTargets
-            .filter { tNow - it.timestampMs <= 400L && it.distFromCenterNorm <= currentWeapon.spreadRadiusNorm }
-            .minByOrNull { it.distFromCenterNorm }
-
-        if (freshTarget != null) {
-            val acc = (1.0f - (freshTarget.distFromCenterNorm / (currentWeapon.spreadRadiusNorm * 1.4f)))
-                .coerceIn(0.45f, 1.0f)
-            onShoot(currentWeapon, freshTarget.playerId, acc, freshTarget.sizeNorm)
+        val activePose = latestPose?.takeIf { tNow - it.timestampMs <= 350L }
+        if (activePose != null) {
+            val (zone, acc) = activePose.evaluateAim(
+                spreadRadiusNorm = currentWeapon.spreadRadiusNorm,
+                headshotsOnly = snapshot.headshotsOnly
+            )
+            onShoot(
+                currentWeapon,
+                zone,
+                acc,
+                activePose.bodyScaleNorm,
+                activePose.torsoHue,
+                activePose.torsoSat,
+                activePose.torsoVal
+            )
         } else {
-            onShoot(currentWeapon, null, 0f, 0f)
+            onShoot(currentWeapon, HitZone.NONE, 0f, 0f, null, null, null)
         }
 
         if (ammo == 0) triggerReload()
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        // 1. Camara 100% limpia sin siluetas ni cajas dibujadas
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -200,12 +205,15 @@ fun GameHudScreen(
             }
         )
 
+        // 2. Unicamente la mira del arma
         ReticleCanvas(
             weapon = currentWeapon,
-            targetLocked = lockedTarget != null,
-            showHitMarker = showHitMarker
+            aimedZone = aimedZone,
+            showHitMarker = showHitMarker,
+            lastHitWasHeadshot = lastHitWasHeadshot
         )
 
+        // 3. Destello rojo al recibir impacto
         if (showDamageFlash) {
             Box(
                 modifier = Modifier
@@ -214,6 +222,7 @@ fun GameHudScreen(
             )
         }
 
+        // 4. Barra superior (Vida, Bajas, Regla activa y Feed)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -241,16 +250,17 @@ fun GameHudScreen(
                     fontSize = 13.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = if (showMyQrOverlay) "[OCULTAR QR]" else "[MI QR]",
-                        color = Color(0xFFFFD166),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .border(1.dp, Color(0xFFFFD166))
-                            .clickable { showMyQrOverlay = !showMyQrOverlay }
-                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                    )
+                    if (snapshot.headshotsOnly) {
+                        Text(
+                            text = "HEADSHOT",
+                            color = Color(0xFFFFD166),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            modifier = Modifier
+                                .border(1.dp, Color(0xFFFFD166))
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                        )
+                    }
                     if (isHost) {
                         Text(
                             text = "[FIN]",
@@ -295,33 +305,7 @@ fun GameHudScreen(
             }
         }
 
-        if (showMyQrOverlay) {
-            val qrBmp = remember(myPlayerId) {
-                QrGenerator.generateBitmap(QrGenerator.targetCodeFor(myPlayerId), 360)
-            }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 110.dp, end = 12.dp)
-                    .background(Color.White)
-                    .border(2.dp, Color(0xFFFFD166))
-                    .padding(6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Image(
-                    bitmap = qrBmp.asImageBitmap(),
-                    contentDescription = "QR propio",
-                    modifier = Modifier.size(120.dp)
-                )
-                Text(
-                    text = QrGenerator.targetCodeFor(myPlayerId),
-                    color = Color.Black,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp
-                )
-            }
-        }
-
+        // 5. Overlay de eliminado / respawn
         if (me != null && !me.alive) {
             Box(
                 modifier = Modifier
@@ -348,6 +332,7 @@ fun GameHudScreen(
             }
         }
 
+        // 6. Controles inferiores: Arsenal, Municion, Recarga y Gatillo
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -408,10 +393,15 @@ fun GameHudScreen(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
                     )
-                    if (lockedTarget != null) {
+                    if (aimedZone != HitZone.NONE) {
+                        val zoneTxt = when (aimedZone) {
+                            HitZone.HEAD -> "EN MIRA: CABEZA (x2)"
+                            HitZone.TORSO -> "EN MIRA: TORSO"
+                            else -> "EN MIRA: EXTREMIDAD"
+                        }
                         Text(
-                            text = "BLANCO EN MIRA: ${lockedTarget.playerId}",
-                            color = Color(0xFF00FF88),
+                            text = zoneTxt,
+                            color = if (aimedZone == HitZone.HEAD) Color(0xFFFFD166) else Color(0xFF00FF88),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp
                         )
@@ -432,7 +422,7 @@ fun GameHudScreen(
                         .clip(CircleShape)
                         .background(if (me?.alive == true) Color(0xFFD92B2B) else Color(0xFF3A3F47))
                         .border(2.dp, Color.White, CircleShape)
-                        .pointerInput(currentWeapon, me?.alive) {
+                        .pointerInput(currentWeapon, me?.alive, snapshot.headshotsOnly) {
                             detectTapGestures(
                                 onPress = {
                                     fireOnce()

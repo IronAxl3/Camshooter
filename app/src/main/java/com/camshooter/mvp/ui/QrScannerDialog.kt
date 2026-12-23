@@ -29,7 +29,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.camshooter.mvp.vision.TargetAnalyzer
+import com.camshooter.mvp.vision.LobbyQrAnalyzer
 import java.util.concurrent.Executors
 
 @Composable
@@ -41,15 +41,12 @@ fun QrScannerDialog(
     val executor = remember { Executors.newSingleThreadExecutor() }
     val analyzer = remember {
         var delivered = false
-        TargetAnalyzer(
-            mode = TargetAnalyzer.Mode.LOBBY_QR,
-            onRawQrScanned = { raw ->
-                if (!delivered && raw.startsWith("ws://")) {
-                    delivered = true
-                    onQrScanned(raw)
-                }
+        LobbyQrAnalyzer { raw ->
+            if (!delivered && raw.startsWith("ws://")) {
+                delivered = true
+                onQrScanned(raw)
             }
-        )
+        }
     }
 
     DisposableEffect(Unit) {

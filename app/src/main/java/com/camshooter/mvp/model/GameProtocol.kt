@@ -8,10 +8,18 @@ val GameJson = Json {
     encodeDefaults = true
 }
 
+object HitZone {
+    const val NONE = "NONE"
+    const val HEAD = "HEAD"
+    const val TORSO = "TORSO"
+    const val LIMB = "LIMB"
+}
+
 @Serializable
 data class PlayerState(
     val id: String,
     val name: String,
+    val shirtColorId: String = ShirtColor.BLACK.id,
     val hp: Int = 100,
     val alive: Boolean = true,
     val kills: Int = 0,
@@ -24,6 +32,7 @@ data class PlayerState(
 data class RoomSnapshot(
     val matchActive: Boolean = false,
     val strictAntiCheat: Boolean = true,
+    val headshotsOnly: Boolean = false,
     val players: List<PlayerState> = emptyList(),
     val lastEvent: String = "Sala lista",
     val winnerName: String? = null
@@ -34,13 +43,19 @@ data class NetMessage(
     val type: String,
     val playerId: String? = null,
     val playerName: String? = null,
+    val shirtColorId: String? = null,
     val targetId: String? = null,
     val weaponId: String? = null,
+    val hitZone: String? = null,
     val accuracyFactor: Float? = null,
-    val targetSizeNorm: Float? = null,
+    val bodyScaleNorm: Float? = null,
+    val sampleHue: Float? = null,
+    val sampleSat: Float? = null,
+    val sampleVal: Float? = null,
     val damage: Int? = null,
     val reason: String? = null,
     val strictAntiCheat: Boolean? = null,
+    val headshotsOnly: Boolean? = null,
     val snapshot: RoomSnapshot? = null
 )
 
@@ -51,6 +66,8 @@ object MsgType {
     const val START_MATCH = "START_MATCH"
     const val RESET_MATCH = "RESET_MATCH"
     const val SET_ANTICHEAT = "SET_ANTICHEAT"
+    const val SET_HEADSHOTS_ONLY = "SET_HEADSHOTS_ONLY"
+    const val SET_SHIRT_COLOR = "SET_SHIRT_COLOR"
     const val SWITCH_WEAPON = "SWITCH_WEAPON"
     const val SHOOT = "SHOOT"
     const val HIT_EVENT = "HIT_EVENT"

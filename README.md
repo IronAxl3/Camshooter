@@ -1,10 +1,17 @@
-# CamShooter MVP (Android - Kotlin)
+# CamShooter MVP v0.2 (Deteccion Humana Real - Sin QR de Disparo)
 
-Prototipo funcional de shooter con camara en tiempo real y multijugador en red local (costo cero, sin servidores externos).
+Prototipo funcional de shooter en Android con camara limpia como mira, deteccion anatomica local (cabeza, torso y extremidades) mediante **ML Kit Pose Detection** y multijugador en red local sin servidores externos.
 
-## Generar el APK sin instalar Android Studio (GitHub Actions)
-1. Crea un repositorio nuevo en GitHub (publico o privado).
-2. Sube el contenido de esta carpeta `CamShooterMVP/` (asegurandote de incluir la carpeta oculta `.github/workflows/build-apk.yml`).
-3. Ve a la pestana **Actions** de tu repositorio -> abre el workflow **Build Android APK**.
-4. Cuando termine en verde (~2-3 minutos), descarga el archivo **CamShooterMVP-debug-apk** en la seccion **Artifacts** y descomprime `app-debug.apk`.
-5. Pasa `app-debug.apk` a ambos celulares Android e instalalo (habilitando "Instalar apps desconocidas" si Android lo pide).
+## Que cambio en esta version
+- **Cero QR para disparar:** apuntas directamente a la persona real. No se dibuja ninguna silueta ni caja en pantalla.
+- **Zonas anatomicas reales:**
+  - Cabeza: multiplicador x2 (o modo opcional **Solo Cabeza** configurable por el Host).
+  - Torso: poligono hombros-caderas (con extrapolacion automatica si las caderas estan cubiertas detras de una mesa o muro).
+  - Extremidades: multiplicador x0.65.
+- **Identificacion sin accesorios:** automatica en 1 vs. 1; en partidas de 3 o mas jugadores, compara el color HSV muestreado en el torso con el color de polo/casaca elegido en el Lobby.
+- **Sensores anti-trampa activos:** penaliza bloquear/minimizar la app, tapar el sensor de proximidad o voltear el celular boca abajo.
+
+## Compilar APK automaticamente con GitHub Actions (sin Android Studio)
+1. Sube esta carpeta a un repositorio de GitHub (incluyendo `.github/workflows/build-apk.yml`).
+2. Entra a **Actions -> Build Android APK**.
+3. Descarga el artifact `CamShooterMVP-Pose-debug-apk` y extrae `app-debug.apk`.

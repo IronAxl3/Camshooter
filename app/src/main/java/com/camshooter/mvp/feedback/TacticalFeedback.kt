@@ -27,9 +27,9 @@ class TacticalFeedback(context: Context) {
         tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 45)
     }
 
-    fun onHitConfirmed() {
-        vibrate(55L)
-        tone?.startTone(ToneGenerator.TONE_PROP_ACK, 90)
+    fun onHitConfirmed(isHeadshot: Boolean = false) {
+        vibrate(if (isHeadshot) 80L else 50L)
+        tone?.startTone(if (isHeadshot) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_ACK, 100)
     }
 
     fun onDamaged() {

@@ -7,21 +7,9 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
+// Usado unicamente en el Lobby para compartir la URL Wi-Fi del Host rapidamente
 object QrGenerator {
-    const val TARGET_PREFIX = "CS:"
-
-    fun targetCodeFor(playerId: String): String = "$TARGET_PREFIX$playerId"
-
-    fun parseTargetId(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        return if (raw.startsWith(TARGET_PREFIX)) {
-            raw.removePrefix(TARGET_PREFIX).trim().ifEmpty { null }
-        } else {
-            null
-        }
-    }
-
-    fun generateBitmap(content: String, sizePx: Int = 512): Bitmap {
+    fun generateBitmap(content: String, sizePx: Int = 420): Bitmap {
         val hints = mapOf(
             EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
             EncodeHintType.MARGIN to 1

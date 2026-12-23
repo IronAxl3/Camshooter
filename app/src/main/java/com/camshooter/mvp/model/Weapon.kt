@@ -21,7 +21,7 @@ enum class Weapon(
         fireIntervalMs = 320L,
         magSize = 12,
         reloadMs = 1200L,
-        spreadRadiusNorm = 0.065f,
+        spreadRadiusNorm = 0.032f,
         zoomRatio = 1.0f,
         isAutomatic = false,
         closeRangeBonus = false
@@ -30,11 +30,11 @@ enum class Weapon(
         id = "SHOTGUN",
         displayName = "Escopeta",
         shortLabel = "ESC",
-        baseDamage = 65,
+        baseDamage = 62,
         fireIntervalMs = 900L,
         magSize = 6,
         reloadMs = 2100L,
-        spreadRadiusNorm = 0.175f,
+        spreadRadiusNorm = 0.135f,
         zoomRatio = 1.0f,
         isAutomatic = false,
         closeRangeBonus = true
@@ -47,7 +47,7 @@ enum class Weapon(
         fireIntervalMs = 125L,
         magSize = 28,
         reloadMs = 1600L,
-        spreadRadiusNorm = 0.095f,
+        spreadRadiusNorm = 0.055f,
         zoomRatio = 1.0f,
         isAutomatic = true,
         closeRangeBonus = false
@@ -60,7 +60,7 @@ enum class Weapon(
         fireIntervalMs = 480L,
         magSize = 20,
         reloadMs = 1850L,
-        spreadRadiusNorm = 0.048f,
+        spreadRadiusNorm = 0.022f,
         zoomRatio = 2.2f,
         isAutomatic = false,
         closeRangeBonus = false

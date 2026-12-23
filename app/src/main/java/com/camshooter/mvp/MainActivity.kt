@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.camshooter.mvp.feedback.TacticalFeedback
+import com.camshooter.mvp.model.HitZone
+import com.camshooter.mvp.model.ShirtColor
 import com.camshooter.mvp.network.GameClient
 import com.camshooter.mvp.network.LocalGameServer
 import com.camshooter.mvp.network.NetworkUtils
@@ -48,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var antiCheat: AntiCheatMonitor
 
     private var hitMarkerTrigger by mutableIntStateOf(0)
+    private var lastHitWasHeadshot by mutableStateOf(false)
     private var damageFlashTrigger by mutableIntStateOf(0)
 
     private val cameraPermissionLauncher = registerForActivityResult(
@@ -86,8 +89,10 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     gameClient.hitEvents.collect { ev ->
                         if (ev.shooterId == gameClient.myPlayerId.value) {
+                            val isHead = ev.hitZone == HitZone.HEAD
+                            lastHitWasHeadshot = isHead
                             hitMarkerTrigger += 1
-                            feedback.onHitConfirmed()
+                            feedback.onHitConfirmed(isHead)
                         }
                         if (ev.targetId == gameClient.myPlayerId.value) {
                             damageFlashTrigger += 1
@@ -116,7 +121,7 @@ class MainActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = "Se requiere permiso de CAMARA para usar la mira tactica y escanear objetivos.",
+                            text = "Se requiere permiso de CAMARA para usar la mira tactica y detectar impactos.",
                             color = Color(0xFFE6EDF3),
                             fontFamily = FontFamily.Monospace
                         )
@@ -134,11 +139,12 @@ class MainActivity : ComponentActivity() {
                         snapshot = snapshot,
                         warningText = warningText,
                         hitMarkerTrigger = hitMarkerTrigger,
+                        lastHitWasHeadshot = lastHitWasHeadshot,
                         damageFlashTrigger = damageFlashTrigger,
                         feedback = feedback,
                         onSwitchWeapon = { w -> gameClient.switchWeapon(w) },
-                        onShoot = { w, targetId, acc, size ->
-                            gameClient.sendShot(w, targetId, acc, size)
+                        onShoot = { w, zone, acc, scale, h, s, v ->
+                            gameClient.sendShot(w, zone, acc, scale, h, s, v)
                         },
                         onExitToLobby = { gameClient.resetMatch() }
                     )
@@ -150,14 +156,16 @@ class MainActivity : ComponentActivity() {
                         myPlayerId = myPlayerId,
                         snapshot = snapshot,
                         errorText = errorText,
-                        onCreateHost = { name -> startHostAndConnect(name) },
-                        onJoinRoom = { url, name ->
+                        onCreateHost = { name, color -> startHostAndConnect(name, color) },
+                        onJoinRoom = { url, name, color ->
                             stopHostServer()
                             isHost = false
-                            gameClient.connect(url, name)
+                            gameClient.connect(url, name, color)
                         },
                         onStartMatch = { gameClient.startMatch() },
                         onToggleAntiCheat = { enabled -> gameClient.setStrictAntiCheat(enabled) },
+                        onToggleHeadshotsOnly = { enabled -> gameClient.setHeadshotsOnly(enabled) },
+                        onChangeShirtColor = { color -> gameClient.setShirtColor(color) },
                         onDisconnect = {
                             antiCheat.stop()
                             gameClient.disconnect()
@@ -170,7 +178,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startHostAndConnect(playerName: String) {
+    private fun startHostAndConnect(playerName: String, shirtColor: ShirtColor) {
         stopHostServer()
         val server = LocalGameServer(port = 8080)
         server.start()
@@ -180,7 +188,7 @@ class MainActivity : ComponentActivity() {
         hostWsUrl = "ws://$localIp:8080/game"
 
         window.decorView.postDelayed({
-            gameClient.connect("ws://127.0.0.1:8080/game", playerName)
+            gameClient.connect("ws://127.0.0.1:8080/game", playerName, shirtColor)
         }, 250L)
     }
 

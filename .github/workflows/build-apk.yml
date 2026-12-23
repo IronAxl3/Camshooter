@@ -30,6 +30,6 @@ jobs:
       - name: Subir APK descargable
         uses: actions/upload-artifact@v4
         with:
-          name: CamShooterMVP-debug-apk
+          name: CamShooterMVP-Pose-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
