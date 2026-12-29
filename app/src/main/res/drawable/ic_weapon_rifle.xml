@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="32dp"
+    android:viewportWidth="64"
+    android:viewportHeight="32">
+    <!-- Culata táctica, cuerpo, cañón largo y empuñadura -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M2,12 L15,13 H45 V14 H62 V16.5 H45 V18 H34 L32,26 H28 L29.5,18 H22 L19,25 H15 L17,18 H12 L2,22 Z" />
+    <!-- Mira telescópica montada -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M18,7 H22 L23,8 H36 L37,6.5 H41 V11 H37 L36,10 H23 L22,11 H18 Z" />
+    <!-- Soportes de la mira -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M23,11 H25.5 V13 H23 Z" />
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M33,11 H35.5 V13 H33 Z" />
+    <!-- Bípode plegado / cargador -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M41,18 H44 V20 H41 Z" />
+</vector>

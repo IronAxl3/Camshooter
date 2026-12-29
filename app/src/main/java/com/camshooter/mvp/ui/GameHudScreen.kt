@@ -6,6 +6,9 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,30 +21,40 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -51,11 +64,26 @@ import com.camshooter.mvp.feedback.TacticalFeedback
 import com.camshooter.mvp.model.HitZone
 import com.camshooter.mvp.model.RoomSnapshot
 import com.camshooter.mvp.model.Weapon
+import com.camshooter.mvp.model.WeaponLoadout
+import com.camshooter.mvp.network.HitFeedbackEvent
 import com.camshooter.mvp.vision.PoseTargetAnalyzer
 import com.camshooter.mvp.vision.PoseTargetLock
+import com.camshooter.mvp.vision.ShotEvaluation
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private data class DamagePopup(
+    val id: Int,
+    val text: String,
+    val color: Color
+)
 
 @Composable
 fun GameHudScreen(
@@ -63,49 +91,147 @@ fun GameHudScreen(
     myPlayerId: String,
     snapshot: RoomSnapshot,
     warningText: String?,
-    hitMarkerTrigger: Int,
-    lastHitWasHeadshot: Boolean,
-    damageFlashTrigger: Int,
     feedback: TacticalFeedback,
+    hitEvents: SharedFlow<HitFeedbackEvent>,
+    hardwareEvents: SharedFlow<HardwareButtonEvent>,
     onSwitchWeapon: (Weapon) -> Unit,
-    onShoot: (Weapon, String, Float, Float, Float?, Float?, Float?) -> Unit,
+    onReload: () -> Unit,
+    onShoot: (Weapon, ShotEvaluation, Float, Float?, Float?, Float?) -> Unit,
     onExitToLobby: () -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     val me = snapshot.players.firstOrNull { it.id == myPlayerId }
-    var currentWeapon by remember { mutableStateOf(Weapon.PISTOL) }
-    var ammo by remember { mutableIntStateOf(currentWeapon.magSize) }
-    var reloading by remember { mutableStateOf(false) }
-    var lastShotMs by remember { mutableLongStateOf(0L) }
+    val latestSnapshot by rememberUpdatedState(snapshot)
+    val latestMe by rememberUpdatedState(me)
+    val latestMyPlayerId by rememberUpdatedState(myPlayerId)
+    val latestOnSwitchWeapon by rememberUpdatedState(onSwitchWeapon)
+    val latestOnReload by rememberUpdatedState(onReload)
+    val latestOnShoot by rememberUpdatedState(onShoot)
+
+    val loadout = remember {
+        WeaponLoadout().also { ld ->
+            me?.ammoByWeapon?.let { ld.syncFrom(it) }
+        }
+    }
+    var currentWeapon by remember { mutableStateOf(loadout.current) }
+    var uiTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var lastLocalActionMs by remember { mutableLongStateOf(0L) }
+    var adsActive by remember { mutableStateOf(false) }
+    var bloomNorm by remember { mutableFloatStateOf(0f) }
+    var triggerHeld by remember { mutableStateOf(false) }
+    var autoJob by remember { mutableStateOf<Job?>(null) }
+    var wasAlive by remember { mutableStateOf(me?.alive ?: true) }
 
     var latestPose by remember { mutableStateOf<PoseTargetLock?>(null) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
 
     var showHitMarker by remember { mutableStateOf(false) }
-    var showDamageFlash by remember { mutableStateOf(false) }
+    var lastHitWasHeadshot by remember { mutableStateOf(false) }
+    var hitMarkerJob by remember { mutableStateOf<Job?>(null) }
 
-    LaunchedEffect(hitMarkerTrigger) {
-        if (hitMarkerTrigger > 0) {
-            showHitMarker = true
-            delay(180L)
-            showHitMarker = false
+    val recoilAnim = remember { Animatable(0f) }
+    val damageVignetteAnim = remember { Animatable(0f) }
+    val popups = remember { mutableStateListOf<DamagePopup>() }
+    var nextPopupId by remember { mutableIntStateOf(0) }
+
+    // Loop de cuadros para actualizar progreso de recarga, cambio de arma y decaimiento de bloom
+    LaunchedEffect(Unit) {
+        var lastFrameMs = 0L
+        while (isActive) {
+            withFrameMillis { frameMs ->
+                val dtMs = if (lastFrameMs == 0L) 16L else (frameMs - lastFrameMs).coerceIn(1L, 100L)
+                lastFrameMs = frameMs
+                val nowWall = System.currentTimeMillis()
+                loadout.tick(nowWall)
+                uiTick = nowWall
+
+                val w = loadout.current
+                if (!triggerHeld && bloomNorm > 0f && w.maxBloomNorm > 0f && w.bloomRecoveryMs > 0L) {
+                    val decay = w.maxBloomNorm * (dtMs.toFloat() / w.bloomRecoveryMs.toFloat())
+                    bloomNorm = (bloomNorm - decay).coerceAtLeast(0f)
+                }
+            }
         }
     }
 
-    LaunchedEffect(damageFlashTrigger) {
-        if (damageFlashTrigger > 0) {
-            showDamageFlash = true
-            delay(220L)
-            showDamageFlash = false
+    // Reconciliación con el estado autoritativo del Host
+    LaunchedEffect(me?.alive, me?.ammoByWeapon, me?.reloading) {
+        val curMe = latestMe ?: return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (!wasAlive && curMe.alive) {
+            loadout.refillAll()
+            adsActive = false
+            bloomNorm = 0f
+            triggerHeld = false
+            autoJob?.cancel()
+            autoJob = null
+        }
+        wasAlive = curMe.alive
+
+        if (!loadout.isReloading() && !triggerHeld && (now - lastLocalActionMs) > 700L && curMe.ammoByWeapon.isNotEmpty()) {
+            if (curMe.ammoByWeapon != loadout.ammoSnapshot()) {
+                loadout.syncFrom(curMe.ammoByWeapon)
+            }
         }
     }
 
-    LaunchedEffect(currentWeapon, cameraRef) {
+    // Zoom suave ADS únicamente para el Rifle
+    LaunchedEffect(cameraRef, currentWeapon, adsActive) {
         val cam = cameraRef ?: return@LaunchedEffect
-        val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 1.0f
-        cam.cameraControl.setZoomRatio(currentWeapon.zoomRatio.coerceIn(1.0f, maxZoom))
+        val zoomState = cam.cameraInfo.zoomState.value
+        val minZ = zoomState?.minZoomRatio ?: 1.0f
+        val maxZ = zoomState?.maxZoomRatio ?: 1.0f
+        val currentZ = (zoomState?.zoomRatio ?: 1.0f).coerceIn(minZ, maxZ)
+        val targetZ = if (currentWeapon == Weapon.RIFLE && adsActive) {
+            currentWeapon.adsZoomRatio.coerceIn(minZ, maxZ)
+        } else {
+            1.0f.coerceIn(minZ, maxZ)
+        }
+        if (kotlin.math.abs(currentZ - targetZ) < 0.01f) {
+            cam.cameraControl.setZoomRatio(targetZ)
+            return@LaunchedEffect
+        }
+        val anim = Animatable(currentZ)
+        anim.animateTo(targetZ, animationSpec = tween(durationMillis = 220)) {
+            cam.cameraControl.setZoomRatio(value.coerceIn(minZ, maxZ))
+        }
+    }
+
+    // Eventos de impacto desde el servidor
+    LaunchedEffect(hitEvents) {
+        hitEvents.collect { ev ->
+            val myId = latestMyPlayerId
+            if (ev.shooterId == myId) {
+                val isHead = ev.hitZone == HitZone.HEAD
+                lastHitWasHeadshot = isHead
+                showHitMarker = true
+                hitMarkerJob?.cancel()
+                hitMarkerJob = scope.launch {
+                    delay(180L)
+                    showHitMarker = false
+                }
+                val baseTxt = if (isHead) "CABEZA -${ev.damage}" else "-${ev.damage}"
+                val pelletsTxt = if (ev.pelletsHit > 1) " ×${ev.pelletsHit}" else ""
+                val popup = DamagePopup(
+                    id = nextPopupId++,
+                    text = "$baseTxt$pelletsTxt",
+                    color = if (isHead) Tac.Crit else Tac.Text
+                )
+                popups.add(popup)
+                if (popups.size > 4) popups.removeAt(0)
+                feedback.onHitConfirmed(isHead)
+            }
+            if (ev.targetId == myId) {
+                feedback.onDamaged()
+                scope.launch {
+                    damageVignetteAnim.snapTo(1f)
+                    damageVignetteAnim.animateTo(0f, animationSpec = tween(durationMillis = 500))
+                }
+            }
+        }
     }
 
     val executor = remember { Executors.newSingleThreadExecutor() }
@@ -117,65 +243,152 @@ fun GameHudScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            autoJob?.cancel()
+            hitMarkerJob?.cancel()
             analyzer.close()
             executor.shutdown()
         }
     }
 
-    val now = System.currentTimeMillis()
-    val freshPose = latestPose?.takeIf { now - it.timestampMs <= 350L }
-    val (aimedZone, _) = freshPose?.evaluateAim(
-        spreadRadiusNorm = currentWeapon.spreadRadiusNorm,
-        headshotsOnly = snapshot.headshotsOnly
-    ) ?: (HitZone.NONE to 0f)
-
     fun triggerReload() {
-        if (reloading || ammo == currentWeapon.magSize) return
-        reloading = true
-        feedback.onReload()
-        scope.launch {
-            delay(currentWeapon.reloadMs)
-            ammo = currentWeapon.magSize
-            reloading = false
+        val now = System.currentTimeMillis()
+        if (loadout.startReload(now)) {
+            lastLocalActionMs = now
+            adsActive = false
+            feedback.onReload()
+            latestOnReload()
+        }
+    }
+
+    fun switchWeapon(weapon: Weapon) {
+        val now = System.currentTimeMillis()
+        if (loadout.switchTo(weapon, now)) {
+            lastLocalActionMs = now
+            currentWeapon = weapon
+            adsActive = false
+            bloomNorm = 0f
+            triggerHeld = false
+            autoJob?.cancel()
+            autoJob = null
+            feedback.onWeaponSwitch()
+            latestOnSwitchWeapon(weapon)
         }
     }
 
     fun fireOnce() {
-        if (me?.alive != true || reloading) return
-        val tNow = System.currentTimeMillis()
-        if (tNow - lastShotMs < currentWeapon.fireIntervalMs) return
-        if (ammo <= 0) {
-            triggerReload()
-            return
+        if (latestMe?.alive != true) return
+        val now = System.currentTimeMillis()
+        val w = loadout.current
+        when (loadout.checkFire(now)) {
+            WeaponLoadout.FireCheck.EMPTY -> {
+                feedback.onEmpty()
+                triggerReload()
+                return
+            }
+            WeaponLoadout.FireCheck.SWITCHING,
+            WeaponLoadout.FireCheck.RELOADING,
+            WeaponLoadout.FireCheck.COOLDOWN -> return
+            WeaponLoadout.FireCheck.OK -> Unit
         }
-        lastShotMs = tNow
-        ammo -= 1
-        feedback.onShoot()
 
-        val activePose = latestPose?.takeIf { tNow - it.timestampMs <= 350L }
+        val remaining = loadout.consumeShot(now)
+        lastLocalActionMs = now
+        feedback.onShoot(w)
+
+        scope.launch {
+            recoilAnim.animateTo(1f, animationSpec = tween(durationMillis = 40))
+            recoilAnim.animateTo(0f, animationSpec = tween(durationMillis = 220))
+        }
+
+        val deviation = bloomNorm + if (w == Weapon.RIFLE && !adsActive) w.hipDeviationNorm else 0f
+        if (w.bloomPerShotNorm > 0f) {
+            bloomNorm = (bloomNorm + w.bloomPerShotNorm).coerceAtMost(w.maxBloomNorm)
+        }
+
+        val activePose = latestPose?.takeIf { now - it.timestampMs <= 350L }
         if (activePose != null) {
-            val (zone, acc) = activePose.evaluateAim(
-                spreadRadiusNorm = currentWeapon.spreadRadiusNorm,
-                headshotsOnly = snapshot.headshotsOnly
+            val eval = activePose.evaluateShot(
+                weapon = w,
+                deviationNorm = deviation,
+                headshotsOnly = latestSnapshot.headshotsOnly
             )
-            onShoot(
-                currentWeapon,
-                zone,
-                acc,
+            latestOnShoot(
+                w,
+                eval,
                 activePose.bodyScaleNorm,
                 activePose.torsoHue,
                 activePose.torsoSat,
                 activePose.torsoVal
             )
         } else {
-            onShoot(currentWeapon, HitZone.NONE, 0f, 0f, null, null, null)
+            latestOnShoot(w, ShotEvaluation.MISS, 0f, null, null, null)
         }
 
-        if (ammo == 0) triggerReload()
+        if (remaining == 0) {
+            triggerReload()
+        }
     }
 
+    fun pressTrigger() {
+        if (triggerHeld) return
+        triggerHeld = true
+        fireOnce()
+        if (loadout.current.isAutomatic) {
+            autoJob?.cancel()
+            autoJob = scope.launch {
+                while (isActive && triggerHeld) {
+                    delay(loadout.current.fireIntervalMs)
+                    if (!triggerHeld) break
+                    fireOnce()
+                }
+            }
+        }
+    }
+
+    fun releaseTrigger() {
+        triggerHeld = false
+        autoJob?.cancel()
+        autoJob = null
+    }
+
+    fun handleSecondaryHardwareButton() {
+        val w = loadout.current
+        if (w == Weapon.RIFLE && loadout.ammoOf(w) > 0 && !loadout.isReloading()) {
+            adsActive = !adsActive
+        } else {
+            triggerReload()
+        }
+    }
+
+    // Collector de botones físicos de volumen (VOL+ / VOL-)
+    LaunchedEffect(hardwareEvents) {
+        hardwareEvents.collect { ev ->
+            when (ev) {
+                HardwareButtonEvent.FIRE_DOWN -> pressTrigger()
+                HardwareButtonEvent.FIRE_UP -> releaseTrigger()
+                HardwareButtonEvent.SECONDARY_DOWN -> handleSecondaryHardwareButton()
+            }
+        }
+    }
+
+    // Referencia a uiTick para recomponer estado vivo del loadout
+    val now = uiTick
+    val isReloading = loadout.isReloading()
+    val isSwitching = loadout.isSwitching(now)
+    val currentAmmo = loadout.ammoOf(currentWeapon)
+    val freshPose = latestPose?.takeIf { now - it.timestampMs <= 350L }
+    val (aimedZone, _) = freshPose?.evaluateAim(
+        spreadRadiusNorm = currentWeapon.spreadRadiusNorm,
+        headshotsOnly = snapshot.headshotsOnly
+    ) ?: (HitZone.NONE to 0f)
+
+    val hp = me?.hp ?: 0
+    val hpColor = if (hp > 35) Tac.Accent else Tac.Danger
+    val lowHpVignette = if (hp in 1..35) 0.25f else 0f
+    val vignetteAlpha = max(damageVignetteAnim.value, lowHpVignette)
+
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // 1. Camara 100% limpia sin siluetas ni cajas dibujadas
+        // 1. Cámara trasera 100% limpia (sin siluetas, sin cajas ni esqueletos)
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -205,253 +418,411 @@ fun GameHudScreen(
             }
         )
 
-        // 2. Unicamente la mira del arma
+        // 2. Retícula táctica dinámica (recoil, bloom, ADS)
         ReticleCanvas(
             weapon = currentWeapon,
             aimedZone = aimedZone,
+            recoil = recoilAnim.value,
+            bloomNorm = bloomNorm,
+            adsActive = adsActive && currentWeapon == Weapon.RIFLE,
             showHitMarker = showHitMarker,
             lastHitWasHeadshot = lastHitWasHeadshot
         )
 
-        // 3. Destello rojo al recibir impacto
-        if (showDamageFlash) {
+        // 3. Popups flotantes de daño (arriba-derecha del centro, nunca tapan la cruz)
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            popups.forEach { popup ->
+                DamagePopupItem(
+                    popup = popup,
+                    risePx = with(density) { 28.dp.toPx() },
+                    onFinished = { popups.remove(popup) }
+                )
+            }
+        }
+
+        // 4. Viñeta perimetral roja al recibir daño (sin cegar el centro de la mira)
+        if (vignetteAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x55FF2A2A))
+                    .drawBehind {
+                        val radius = max(size.width, size.height) * 0.75f
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                0.0f to Color.Transparent,
+                                0.55f to Color.Transparent,
+                                1.0f to Tac.Danger.copy(alpha = 0.60f * vignetteAlpha),
+                                center = Offset(size.width / 2f, size.height / 2f),
+                                radius = radius
+                            )
+                        )
+                    }
             )
         }
 
-        // 4. Barra superior (Vida, Bajas, Regla activa y Feed)
+        // 5. Barra superior táctica
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(Color(0xAA0A0D10))
+                .background(Tac.Bg.copy(alpha = 0.67f))
+                .border(width = 1.dp, color = Tac.Border)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "[${myPlayerId}] HP: ${me?.hp ?: 0}/100",
-                    color = if ((me?.hp ?: 0) > 35) Color(0xFF00FF88) else Color(0xFFFF4D4D),
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                HudText(
+                    text = "[$myPlayerId] HP $hp",
+                    color = hpColor,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text = "K:${me?.kills ?: 0}  D:${me?.deaths ?: 0}",
-                    color = Color(0xFFE6EDF3),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp
+                HudText(
+                    text = "K ${me?.kills ?: 0}/${snapshot.killLimit}  D ${me?.deaths ?: 0}",
+                    color = Tac.Text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (snapshot.timeLimitSec > 0) {
+                        val mm = snapshot.matchRemainingSec / 60
+                        val ss = snapshot.matchRemainingSec % 60
+                        val clock = String.format(Locale.US, "%02d:%02d", mm, ss)
+                        HudText(
+                            text = clock,
+                            color = if (snapshot.matchRemainingSec <= 30) Tac.Danger else Tac.Crit,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     if (snapshot.headshotsOnly) {
-                        Text(
+                        HudText(
                             text = "HEADSHOT",
-                            color = Color(0xFFFFD166),
-                            fontFamily = FontFamily.Monospace,
+                            color = Tac.Crit,
                             fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier
-                                .border(1.dp, Color(0xFFFFD166))
-                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                .border(1.dp, Tac.Crit)
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
                         )
                     }
                     if (isHost) {
-                        Text(
+                        HudText(
                             text = "[FIN]",
-                            color = Color(0xFFFF6B6B),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
+                            color = Tac.Danger,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier
-                                .border(1.dp, Color(0xFFFF6B6B))
+                                .border(1.dp, Tac.Danger)
                                 .clickable { onExitToLobby() }
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
             LinearProgressIndicator(
-                progress = { ((me?.hp ?: 0) / 100f).coerceIn(0f, 1f) },
+                progress = { (hp / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().height(5.dp),
-                color = if ((me?.hp ?: 0) > 35) Color(0xFF00FF88) else Color(0xFFFF4D4D),
-                trackColor = Color(0xFF26303D)
+                color = hpColor,
+                trackColor = Tac.Border
             )
-
-            Text(
-                text = "> ${snapshot.lastEvent}",
-                color = Color(0xFFC9D1D9),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp
-            )
-
-            if (!warningText.isNullOrBlank()) {
-                Text(
-                    text = "ALERTA SENSOR: $warningText",
-                    color = Color.White,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xCCFF2A2A))
-                        .padding(6.dp)
-                )
-            }
-        }
-
-        // 5. Overlay de eliminado / respawn
-        if (me != null && !me.alive) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xAA0A0D10)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "ELIMINADO",
-                        color = Color(0xFFFF4D4D),
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 30.sp
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Reaparicion en ${me.respawnInSec}s...",
-                        color = Color(0xFFE6EDF3),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 15.sp
-                    )
-                }
-            }
-        }
-
-        // 6. Controles inferiores: Arsenal, Municion, Recarga y Gatillo
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(Color(0xBB0A0D10))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Weapon.entries.forEach { w ->
-                    val selected = w == currentWeapon
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(if (selected) Color(0xFF00C86F) else Color(0xFF161D26))
-                            .border(1.dp, if (selected) Color(0xFF00FF88) else Color(0xFF303B4A))
-                            .clickable {
-                                if (currentWeapon != w) {
-                                    currentWeapon = w
-                                    ammo = w.magSize
-                                    reloading = false
-                                    onSwitchWeapon(w)
-                                }
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = w.shortLabel,
-                            color = if (selected) Color.Black else Color(0xFFE6EDF3),
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = currentWeapon.displayName.uppercase(),
-                        color = Color(0xFFE6EDF3),
-                        fontFamily = FontFamily.Monospace,
+                HudText(
+                    text = "> ${snapshot.lastEvent}",
+                    color = Tac.Text.copy(alpha = 0.88f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                val volHint = if (currentWeapon == Weapon.RIFLE) {
+                    "VOL+ DISPARO | VOL- ZOOM"
+                } else {
+                    "VOL+ DISPARO | VOL- RECARGA"
+                }
+                HudText(
+                    text = volHint,
+                    color = Tac.Muted,
+                    fontSize = 9.sp,
+                    maxLines = 1
+                )
+            }
+
+            if (me?.spawnProtected == true && me.alive) {
+                HudText(
+                    text = "PROTECCIÓN 2s ACTIVA",
+                    color = Tac.Accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .border(1.dp, Tac.Accent)
+                        .background(Tac.Accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+
+            if (!warningText.isNullOrBlank()) {
+                HudText(
+                    text = "ALERTA SENSOR: $warningText",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Tac.Danger.copy(alpha = 0.85f))
+                        .border(1.dp, Color.White)
+                        .padding(6.dp)
+                )
+            }
+        }
+
+        // 6. Overlay de eliminado / respawn
+        if (me != null && !me.alive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Tac.Bg.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .background(Tac.Panel)
+                        .border(1.dp, Tac.Danger)
+                        .padding(horizontal = 28.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    HudText(
+                        text = "ELIMINADO",
+                        color = Tac.Danger,
                         fontWeight = FontWeight.Bold,
+                        fontSize = 28.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HudText(
+                        text = "Reaparición en ${me.respawnInSec}s...",
+                        color = Tac.Text,
                         fontSize = 14.sp
                     )
-                    Text(
-                        text = if (reloading) "RECARGANDO..." else "BALAS: $ammo / ${currentWeapon.magSize}",
-                        color = if (ammo <= 3) Color(0xFFFF6B6B) else Color(0xFF00FF88),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
+                }
+            }
+        }
+
+        // 7. Controles inferiores: Selector de armas + Panel equipado + ADS / Recarga / FIRE
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(Tac.Bg.copy(alpha = 0.74f))
+                .border(width = 1.dp, color = Tac.Border)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Selector de arsenal con ícono (sin tintar, listo para PNGs a color), nombre limpio y munición propia
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Weapon.entries.forEach { w ->
+                    val selected = w == currentWeapon
+                    val wAmmo = loadout.ammoOf(w)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(if (selected) Tac.Accent.copy(alpha = 0.15f) else Tac.Panel)
+                            .border(1.dp, if (selected) Tac.Accent else Tac.Border)
+                            .clickable { switchWeapon(w) }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = w.iconRes),
+                            contentDescription = w.displayName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(26.dp)
+                        )
+                        HudText(
+                            text = w.displayName,
+                            color = if (selected) Tac.Accent else Tac.Text,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        HudText(
+                            text = "$wAmmo/${w.magSize}",
+                            color = if (wAmmo == 0) Tac.Danger else Tac.Muted,
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Panel inferior del arma equipada + acciones + gatillo
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = currentWeapon.iconRes),
+                        contentDescription = currentWeapon.displayName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(width = 56.dp, height = 44.dp)
                     )
-                    if (aimedZone != HitZone.NONE) {
-                        val zoneTxt = when (aimedZone) {
-                            HitZone.HEAD -> "EN MIRA: CABEZA (x2)"
-                            HitZone.TORSO -> "EN MIRA: TORSO"
-                            else -> "EN MIRA: EXTREMIDAD"
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        HudText(
+                            text = currentWeapon.displayName.uppercase(),
+                            color = Tac.Text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                        val ammoColor = when {
+                            isReloading -> Tac.Crit
+                            currentAmmo <= (currentWeapon.magSize / 4).coerceAtLeast(1) -> Tac.Danger
+                            else -> Tac.Accent
                         }
-                        Text(
-                            text = zoneTxt,
-                            color = if (aimedZone == HitZone.HEAD) Color(0xFFFFD166) else Color(0xFF00FF88),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp
+                        HudText(
+                            text = when {
+                                isSwitching -> "CAMBIANDO..."
+                                isReloading -> "RECARGANDO..."
+                                else -> "$currentAmmo / ${currentWeapon.magSize}"
+                            },
+                            color = ammoColor,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        if (isReloading) {
+                            LinearProgressIndicator(
+                                progress = { loadout.reloadProgress(now) },
+                                modifier = Modifier.width(100.dp).height(4.dp),
+                                color = Tac.Crit,
+                                trackColor = Tac.Border
+                            )
+                        } else if (aimedZone != HitZone.NONE) {
+                            val zoneTxt = when (aimedZone) {
+                                HitZone.HEAD -> "EN MIRA: CABEZA (x2)"
+                                HitZone.TORSO -> "EN MIRA: TORSO"
+                                else -> "EN MIRA: EXTREMIDAD"
+                            }
+                            HudText(
+                                text = zoneTxt,
+                                color = if (aimedZone == HitZone.HEAD) Tac.Crit else Tac.Accent,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    if (currentWeapon == Weapon.RIFLE) {
+                        Box(
+                            modifier = Modifier
+                                .background(if (adsActive) Tac.Accent.copy(alpha = 0.22f) else Tac.Panel)
+                                .border(1.dp, if (adsActive) Tac.Accent else Tac.Border)
+                                .clickable { adsActive = !adsActive }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            HudText(
+                                text = if (adsActive) "ADS 2.2x" else "ADS 1.0x",
+                                color = if (adsActive) Tac.Accent else Tac.Text,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    val canReload = !isReloading && !isSwitching && currentAmmo < currentWeapon.magSize
+                    Box(
+                        modifier = Modifier
+                            .background(if (canReload) Tac.Panel else Tac.Bg)
+                            .border(1.dp, if (canReload) Tac.Border else Tac.Border.copy(alpha = 0.4f))
+                            .clickable(enabled = canReload) { triggerReload() }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        HudText(
+                            text = "RECARGAR",
+                            color = if (canReload) Tac.Text else Tac.Muted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
-                Button(
-                    onClick = { triggerReload() },
-                    enabled = !reloading && ammo < currentWeapon.magSize,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF26303D))
-                ) {
-                    Text("RECARGAR", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                }
-
                 Box(
                     modifier = Modifier
-                        .size(76.dp)
+                        .size(84.dp)
                         .clip(CircleShape)
-                        .background(if (me?.alive == true) Color(0xFFD92B2B) else Color(0xFF3A3F47))
-                        .border(2.dp, Color.White, CircleShape)
-                        .pointerInput(currentWeapon, me?.alive, snapshot.headshotsOnly) {
+                        .background(if (me?.alive == true) Tac.Danger else Color(0xFF2B3138))
+                        .border(2.dp, if (me?.alive == true) Color.White else Tac.Border, CircleShape)
+                        .pointerInput(me?.alive) {
                             detectTapGestures(
                                 onPress = {
-                                    fireOnce()
-                                    if (currentWeapon.isAutomatic) {
-                                        val autoJob = scope.launch {
-                                            while (true) {
-                                                delay(currentWeapon.fireIntervalMs)
-                                                fireOnce()
-                                            }
-                                        }
+                                    pressTrigger()
+                                    try {
                                         tryAwaitRelease()
-                                        autoJob.cancel()
-                                    } else {
-                                        tryAwaitRelease()
+                                    } finally {
+                                        releaseTrigger()
                                     }
                                 }
                             )
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
+                    HudText(
                         text = "FIRE",
                         color = Color.White,
-                        fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = 15.sp
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun DamagePopupItem(
+    popup: DamagePopup,
+    risePx: Float,
+    onFinished: () -> Unit
+) {
+    val progress = remember(popup.id) { Animatable(0f) }
+    LaunchedEffect(popup.id) {
+        progress.animateTo(1f, animationSpec = tween(durationMillis = 450))
+        onFinished()
+    }
+    val offsetY = (-46f - risePx * progress.value).roundToInt()
+    HudText(
+        text = popup.text,
+        color = popup.color,
+        fontWeight = FontWeight.Bold,
+        fontSize = 15.sp,
+        modifier = Modifier
+            .offset { IntOffset(x = 76, y = offsetY) }
+            .alpha(1f - progress.value)
+    )
 }

@@ -24,15 +24,26 @@ data class PlayerState(
     val alive: Boolean = true,
     val kills: Int = 0,
     val deaths: Int = 0,
+    val headshots: Int = 0,
+    val shotsFired: Int = 0,
+    val shotsHit: Int = 0,
     val weaponId: String = Weapon.PISTOL.id,
+    val ammoByWeapon: Map<String, Int> = emptyMap(),
+    val reloading: Boolean = false,
+    val spawnProtected: Boolean = false,
     val respawnInSec: Int = 0
 )
 
 @Serializable
 data class RoomSnapshot(
     val matchActive: Boolean = false,
+    val matchEnded: Boolean = false,
     val strictAntiCheat: Boolean = true,
     val headshotsOnly: Boolean = false,
+    val killLimit: Int = 5,
+    val timeLimitSec: Int = 0,
+    val matchRemainingSec: Int = 0,
+    val endReason: String? = null,
     val players: List<PlayerState> = emptyList(),
     val lastEvent: String = "Sala lista",
     val winnerName: String? = null
@@ -47,6 +58,8 @@ data class NetMessage(
     val targetId: String? = null,
     val weaponId: String? = null,
     val hitZone: String? = null,
+    val pelletZones: List<String>? = null,
+    val pelletsHit: Int? = null,
     val accuracyFactor: Float? = null,
     val bodyScaleNorm: Float? = null,
     val sampleHue: Float? = null,
@@ -56,6 +69,8 @@ data class NetMessage(
     val reason: String? = null,
     val strictAntiCheat: Boolean? = null,
     val headshotsOnly: Boolean? = null,
+    val killLimit: Int? = null,
+    val timeLimitSec: Int? = null,
     val snapshot: RoomSnapshot? = null
 )
 
@@ -67,8 +82,10 @@ object MsgType {
     const val RESET_MATCH = "RESET_MATCH"
     const val SET_ANTICHEAT = "SET_ANTICHEAT"
     const val SET_HEADSHOTS_ONLY = "SET_HEADSHOTS_ONLY"
+    const val SET_MATCH_RULES = "SET_MATCH_RULES"
     const val SET_SHIRT_COLOR = "SET_SHIRT_COLOR"
     const val SWITCH_WEAPON = "SWITCH_WEAPON"
+    const val RELOAD = "RELOAD"
     const val SHOOT = "SHOOT"
     const val HIT_EVENT = "HIT_EVENT"
     const val CHEAT_PENALTY = "CHEAT_PENALTY"

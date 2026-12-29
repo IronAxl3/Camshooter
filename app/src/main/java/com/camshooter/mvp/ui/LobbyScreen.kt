@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,6 +56,7 @@ fun LobbyScreen(
     onStartMatch: () -> Unit,
     onToggleAntiCheat: (Boolean) -> Unit,
     onToggleHeadshotsOnly: (Boolean) -> Unit,
+    onSetMatchRules: (Int, Int) -> Unit,
     onChangeShirtColor: (ShirtColor) -> Unit,
     onDisconnect: () -> Unit
 ) {
@@ -61,6 +66,8 @@ fun LobbyScreen(
     var showScanner by remember { mutableStateOf(false) }
 
     val scroll = rememberScrollState()
+    val killOptions = listOf(5, 10, 15)
+    val timeOptions = listOf(0 to "OFF", 180 to "3m", 300 to "5m", 600 to "10m")
 
     if (showScanner) {
         QrScannerDialog(
@@ -73,46 +80,55 @@ fun LobbyScreen(
         )
     }
 
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Tac.Accent,
+        unfocusedBorderColor = Tac.Border,
+        focusedTextColor = Tac.Text,
+        unfocusedTextColor = Tac.Text,
+        cursorColor = Tac.Accent
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0D10))
+            .background(Tac.Bg)
             .verticalScroll(scroll)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "CAMSHOOTER // DETECCION HUMANA",
-            color = Color(0xFF00FF88),
+            text = "CAMSHOOTER // DETECCIÓN HUMANA",
+            color = Tac.Accent,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             fontSize = 18.sp
         )
         Text(
             text = "Cero QR de disparo, cero servidores. Apunta directamente a la persona real.",
-            color = Color(0xFF8B949E),
+            color = Tac.Muted,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp
         )
 
-        // Selector de color de polo/camiseta (util en partidas de 3+ jugadores)
+        // Selector de color de polo/camiseta (útil en partidas de 3+ jugadores)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF11161C))
-                .border(1.dp, Color(0xFF26303D))
+                .background(Tac.Panel)
+                .border(1.dp, Tac.Border)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "COLOR DE TU POLO / CASACA (${selectedColor.label.uppercase()})",
-                color = Color(0xFFC9D1D9),
+                color = Tac.Text,
                 fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
                 fontSize = 11.sp
             )
             Text(
-                text = "En 1 vs. 1 es automatico; con 3+ jugadores distingue a quien disparaste.",
-                color = Color(0xFF8B949E),
+                text = "En 1 vs. 1 es automático; con 3+ jugadores distingue a quién disparaste.",
+                color = Tac.Muted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp
             )
@@ -130,7 +146,7 @@ fun LobbyScreen(
                                 .background(Color(c.previewHex))
                                 .border(
                                     width = if (isSel) 2.5.dp else 1.dp,
-                                    color = if (isSel) Color(0xFF00FF88) else Color(0xFF444C56)
+                                    color = if (isSel) Tac.Accent else Tac.Border
                                 )
                                 .clickable {
                                     selectedColor = c
@@ -157,41 +173,61 @@ fun LobbyScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF11161C))
-                    .border(1.dp, Color(0xFF26303D))
+                    .background(Tac.Panel)
+                    .border(1.dp, Tac.Border)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("NOMBRE DEL JUGADOR", color = Color(0xFFC9D1D9), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                Text(
+                    "NOMBRE DEL JUGADOR",
+                    color = Tac.Text,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
                 OutlinedTextField(
                     value = playerName,
                     onValueChange = { playerName = it.take(14) },
                     singleLine = true,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, color = Tac.Text),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Button(
                     onClick = { onCreateHost(playerName, selectedColor) },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C86F))
+                    shape = RoundedCornerShape(2.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Tac.Accent)
                 ) {
-                    Text("CREAR SALA (SER HOST)", color = Color.Black, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text(
+                        "CREAR SALA (SER HOST)",
+                        color = Color.Black,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF11161C))
-                    .border(1.dp, Color(0xFF26303D))
+                    .background(Tac.Panel)
+                    .border(1.dp, Tac.Border)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("UNIRSE A UNA SALA EN TU WI-FI / HOTSPOT", color = Color(0xFFC9D1D9), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                Text(
+                    "UNIRSE A UNA SALA EN TU WI-FI / HOTSPOT",
+                    color = Tac.Text,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
                 OutlinedTextField(
                     value = joinUrl,
                     onValueChange = { joinUrl = it },
                     singleLine = true,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, color = Tac.Text),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -200,15 +236,17 @@ fun LobbyScreen(
                 ) {
                     Button(
                         onClick = { onJoinRoom(joinUrl.trim(), playerName, selectedColor) },
+                        shape = RoundedCornerShape(2.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("CONECTAR IP", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = { showScanner = true },
+                        shape = RoundedCornerShape(2.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("ESCANEAR SALA", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        Text("ESCANEAR SALA", color = Tac.Text, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     }
                 }
             }
@@ -218,28 +256,110 @@ fun LobbyScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF11161C))
-                        .border(1.dp, Color(0xFF00FF88))
+                        .background(Tac.Panel)
+                        .border(1.dp, Tac.Accent)
                         .padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("SALA ACTIVA (HOST)", color = Color(0xFF00FF88), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    Text(hostWsUrl, color = Color(0xFFE6EDF3), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                     Text(
-                        text = "Solo para unirse rapido al Wi-Fi (no se usa al disparar)",
-                        color = Color(0xFF8B949E),
+                        "SALA ACTIVA (HOST)",
+                        color = Tac.Accent,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(hostWsUrl, color = Tac.Text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    Text(
+                        text = "Solo para unirse rápido al Wi-Fi (no se usa al disparar)",
+                        color = Tac.Muted,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp
                     )
                     Image(
                         bitmap = roomQr.asImageBitmap(),
-                        contentDescription = "QR conexion Wi-Fi",
+                        contentDescription = "QR conexión Wi-Fi",
                         modifier = Modifier
                             .size(165.dp)
                             .background(Color.White)
                             .padding(6.dp)
                     )
+
+                    // Límite de bajas
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "LÍMITE DE BAJAS",
+                            color = Tac.Muted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            killOptions.forEach { limit ->
+                                val selected = snapshot.killLimit == limit
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(if (selected) Tac.Accent.copy(alpha = 0.20f) else Tac.Bg)
+                                        .border(1.dp, if (selected) Tac.Accent else Tac.Border)
+                                        .clickable { onSetMatchRules(limit, snapshot.timeLimitSec) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$limit",
+                                        color = if (selected) Tac.Accent else Tac.Text,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Temporizador opcional
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "TIEMPO LÍMITE",
+                            color = Tac.Muted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            timeOptions.forEach { (sec, label) ->
+                                val selected = snapshot.timeLimitSec == sec
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(if (selected) Tac.Accent.copy(alpha = 0.20f) else Tac.Bg)
+                                        .border(1.dp, if (selected) Tac.Accent else Tac.Border)
+                                        .clickable { onSetMatchRules(snapshot.killLimit, sec) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Tac.Accent else Tac.Text,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -247,13 +367,17 @@ fun LobbyScreen(
                     ) {
                         Text(
                             "Solo disparos a la cabeza",
-                            color = Color(0xFFFFD166),
+                            color = Tac.Crit,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp
                         )
                         Switch(
                             checked = snapshot.headshotsOnly,
-                            onCheckedChange = onToggleHeadshotsOnly
+                            onCheckedChange = onToggleHeadshotsOnly,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = Tac.Crit
+                            )
                         )
                     }
                     Row(
@@ -263,21 +387,31 @@ fun LobbyScreen(
                     ) {
                         Text(
                             "Anti-trampa estricto (Sensores)",
-                            color = Color(0xFFC9D1D9),
+                            color = Tac.Text,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp
                         )
                         Switch(
                             checked = snapshot.strictAntiCheat,
-                            onCheckedChange = onToggleAntiCheat
+                            onCheckedChange = onToggleAntiCheat,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = Tac.Accent
+                            )
                         )
                     }
                     Button(
                         onClick = onStartMatch,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C86F))
+                        shape = RoundedCornerShape(2.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Tac.Accent)
                     ) {
-                        Text("INICIAR PARTIDA", color = Color.Black, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(
+                            "INICIAR PARTIDA",
+                            color = Color.Black,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -285,14 +419,14 @@ fun LobbyScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF11161C))
-                    .border(1.dp, Color(0xFF26303D))
+                    .background(Tac.Panel)
+                    .border(1.dp, Tac.Border)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     "JUGADORES EN SALA (${snapshot.players.size})",
-                    color = Color(0xFFC9D1D9),
+                    color = Tac.Text,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
@@ -300,8 +434,8 @@ fun LobbyScreen(
                 snapshot.players.forEach { p ->
                     val shirt = ShirtColor.fromId(p.shirtColorId)
                     Text(
-                        text = "[${p.id}] ${p.name} (${shirt.label}) | K:${p.kills} D:${p.deaths}",
-                        color = if (p.id == myPlayerId) Color(0xFF00FF88) else Color(0xFFE6EDF3),
+                        text = "[${p.id}] ${p.name} (${shirt.label}) | K:${p.kills} D:${p.deaths} HS:${p.headshots}",
+                        color = if (p.id == myPlayerId) Tac.Accent else Tac.Text,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
                     )
@@ -309,8 +443,8 @@ fun LobbyScreen(
                 if (snapshot.winnerName != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "ULTIMO GANADOR: ${snapshot.winnerName}",
-                        color = Color(0xFFFFD166),
+                        text = "ÚLTIMO GANADOR: ${snapshot.winnerName}",
+                        color = Tac.Crit,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
@@ -318,7 +452,7 @@ fun LobbyScreen(
                 }
                 Text(
                     text = "> ${snapshot.lastEvent}",
-                    color = Color(0xFF8B949E),
+                    color = Tac.Muted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp
                 )
@@ -326,16 +460,17 @@ fun LobbyScreen(
 
             OutlinedButton(
                 onClick = onDisconnect,
+                shape = RoundedCornerShape(2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("SALIR DE LA SALA", color = Color(0xFFFF6B6B), fontFamily = FontFamily.Monospace)
+                Text("SALIR DE LA SALA", color = Tac.Danger, fontFamily = FontFamily.Monospace)
             }
         }
 
         if (!errorText.isNullOrBlank()) {
             Text(
                 text = errorText,
-                color = Color(0xFFFF6B6B),
+                color = Tac.Danger,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp
             )

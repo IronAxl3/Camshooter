@@ -6,17 +6,38 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.camshooter.mvp.model.HitZone
+import com.camshooter.mvp.model.Weapon
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseLandmark
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
 
 data class Pt(val x: Float, val y: Float)
+
+data class ShotEvaluation(
+    val primaryZone: String,
+    val accuracy: Float,
+    val pelletZones: List<String>,
+    val pelletsHit: Int
+) {
+    companion object {
+        val MISS = ShotEvaluation(
+            primaryZone = HitZone.NONE,
+            accuracy = 0f,
+            pelletZones = listOf(HitZone.NONE),
+            pelletsHit = 0
+        )
+    }
+}
 
 data class PoseTargetLock(
     val headCenter: Pt?,
@@ -33,13 +54,17 @@ data class PoseTargetLock(
     fun evaluateAim(
         spreadRadiusNorm: Float,
         headshotsOnly: Boolean
-    ): Pair<String, Float> {
-        val aim = Pt(0.5f, 0.5f)
+    ): Pair<String, Float> = evaluateAimAt(Pt(0.5f, 0.5f), spreadRadiusNorm, headshotsOnly)
 
+    fun evaluateAimAt(
+        aim: Pt,
+        toleranceNorm: Float,
+        headshotsOnly: Boolean
+    ): Pair<String, Float> {
         // 1. Prioridad a la cabeza (critico x2)
         headCenter?.let { hc ->
             val d = hypot(aim.x - hc.x, aim.y - hc.y)
-            val effectiveR = headRadiusNorm + spreadRadiusNorm
+            val effectiveR = headRadiusNorm + toleranceNorm
             if (d <= effectiveR) {
                 val acc = (1.0f - (d / (effectiveR * 1.35f))).coerceIn(0.55f, 1.0f)
                 return HitZone.HEAD to acc
@@ -54,14 +79,14 @@ data class PoseTargetLock(
                 return HitZone.TORSO to 1.0f
             }
             val edgeDist = minDistanceToPolygonEdges(aim, torsoPolygon)
-            if (edgeDist <= spreadRadiusNorm) {
-                val acc = (1.0f - (edgeDist / (spreadRadiusNorm * 1.4f))).coerceIn(0.50f, 0.95f)
+            if (edgeDist <= toleranceNorm) {
+                val acc = (1.0f - (edgeDist / (toleranceNorm * 1.4f))).coerceIn(0.50f, 0.95f)
                 return HitZone.TORSO to acc
             }
         }
 
         // 3. Extremidades (capsulas entre articulaciones)
-        val limbTol = limbRadiusNorm + spreadRadiusNorm
+        val limbTol = limbRadiusNorm + toleranceNorm
         var bestLimbDist = Float.MAX_VALUE
         for ((a, b) in limbSegments) {
             val d = distancePointToSegment(aim, a, b)
@@ -73,6 +98,91 @@ data class PoseTargetLock(
         }
 
         return HitZone.NONE to 0f
+    }
+
+    /**
+     * Evalúa un punto exacto sobre las hitboxes anatómicas sin tolerancia adicional.
+     * Usado para cada perdigón individual de la Escopeta.
+     */
+    fun zoneAtPoint(p: Pt, headshotsOnly: Boolean): String {
+        headCenter?.let { hc ->
+            if (hypot(p.x - hc.x, p.y - hc.y) <= headRadiusNorm) {
+                return HitZone.HEAD
+            }
+        }
+        if (headshotsOnly) return HitZone.NONE
+
+        if (torsoPolygon.size >= 3 && isPointInPolygon(p, torsoPolygon)) {
+            return HitZone.TORSO
+        }
+
+        for ((a, b) in limbSegments) {
+            if (distancePointToSegment(p, a, b) <= limbRadiusNorm) {
+                return HitZone.LIMB
+            }
+        }
+
+        return HitZone.NONE
+    }
+
+    /**
+     * Evalúa un disparo completo:
+     * - Multi-perdigón (Escopeta): patrón en espiral áurea con leve jitter dentro del cono.
+     * - Proyectil único: aplica desvío aleatorio uniforme por bloom / disparo desde cadera.
+     */
+    fun evaluateShot(
+        weapon: Weapon,
+        deviationNorm: Float,
+        headshotsOnly: Boolean,
+        rng: Random = Random.Default
+    ): ShotEvaluation {
+        val center = Pt(0.5f, 0.5f)
+        if (weapon.pelletCount > 1) {
+            val n = weapon.pelletCount
+            val rot = rng.nextFloat() * (2.0 * PI).toFloat()
+            val goldenAngle = 2.39996f
+            val zones = ArrayList<String>(n)
+            for (i in 0 until n) {
+                val angle = i * goldenAngle + rot
+                val jitter = 0.85f + rng.nextFloat() * 0.30f
+                val r = weapon.spreadRadiusNorm * sqrt((i + 0.5f) / n.toFloat()) * jitter
+                val px = (center.x + cos(angle) * r).coerceIn(0f, 1f)
+                val py = (center.y + sin(angle) * r).coerceIn(0f, 1f)
+                zones.add(zoneAtPoint(Pt(px, py), headshotsOnly))
+            }
+            val hits = zones.count { it != HitZone.NONE }
+            val primary = when {
+                zones.contains(HitZone.HEAD) -> HitZone.HEAD
+                zones.contains(HitZone.TORSO) -> HitZone.TORSO
+                zones.contains(HitZone.LIMB) -> HitZone.LIMB
+                else -> HitZone.NONE
+            }
+            return ShotEvaluation(
+                primaryZone = primary,
+                accuracy = hits.toFloat() / n.toFloat(),
+                pelletZones = zones,
+                pelletsHit = hits
+            )
+        }
+
+        val aim = if (deviationNorm > 0f) {
+            val angle = rng.nextFloat() * (2.0 * PI).toFloat()
+            val r = deviationNorm * sqrt(rng.nextFloat())
+            Pt(
+                x = (center.x + cos(angle) * r).coerceIn(0f, 1f),
+                y = (center.y + sin(angle) * r).coerceIn(0f, 1f)
+            )
+        } else {
+            center
+        }
+
+        val (zone, acc) = evaluateAimAt(aim, weapon.spreadRadiusNorm, headshotsOnly)
+        return ShotEvaluation(
+            primaryZone = zone,
+            accuracy = acc,
+            pelletZones = listOf(zone),
+            pelletsHit = if (zone != HitZone.NONE) 1 else 0
+        )
     }
 
     companion object {

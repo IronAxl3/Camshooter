@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="32dp"
+    android:viewportWidth="64"
+    android:viewportHeight="32">
+    <!-- Corredera y cañón -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M14,8 H48 L50,10 V13 H47 V14 H30 L27,18 H23 L21,28 H13 L15,17 H13 V10 Z" />
+    <!-- Mira trasera -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M15,6 H19 V8 H15 Z" />
+    <!-- Mira delantera -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M45,6 H48 V8 H45 Z" />
+    <!-- Guardamonte -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M23,18 H30 L31,15 H29 L28.5,17 H24 Z" />
+</vector>

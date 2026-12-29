@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="32dp"
+    android:viewportWidth="64"
+    android:viewportHeight="32">
+    <!-- Culata plegada, cajón compacto y cañón corto -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M8,12 H15 V10 H43 V12 H53 V15 H43 V17 H37 L35,28 H30 L32,17 H25 L23,25 H18 L20,17 H15 V18 L8,19 Z" />
+    <!-- Mira compacta superior -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M21,7 H31 V10 H21 Z" />
+    <!-- Supresor / boca de cañón -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M53,11.5 H57 V15.5 H53 Z" />
+</vector>

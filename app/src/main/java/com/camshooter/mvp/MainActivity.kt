@@ -3,6 +3,7 @@ package com.camshooter.mvp
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,31 +13,36 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.camshooter.mvp.feedback.TacticalFeedback
-import com.camshooter.mvp.model.HitZone
 import com.camshooter.mvp.model.ShirtColor
 import com.camshooter.mvp.network.GameClient
 import com.camshooter.mvp.network.LocalGameServer
 import com.camshooter.mvp.network.NetworkUtils
 import com.camshooter.mvp.sensors.AntiCheatMonitor
 import com.camshooter.mvp.ui.GameHudScreen
+import com.camshooter.mvp.ui.HardwareButtonBus
+import com.camshooter.mvp.ui.HardwareButtonEvent
 import com.camshooter.mvp.ui.LobbyScreen
+import com.camshooter.mvp.ui.MatchSummaryScreen
+import com.camshooter.mvp.ui.Tac
+import com.camshooter.mvp.ui.TacticalTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -49,9 +55,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var feedback: TacticalFeedback
     private lateinit var antiCheat: AntiCheatMonitor
 
-    private var hitMarkerTrigger by mutableIntStateOf(0)
-    private var lastHitWasHeadshot by mutableStateOf(false)
-    private var damageFlashTrigger by mutableIntStateOf(0)
+    private val hardwareBus = HardwareButtonBus()
+
+    @Volatile
+    private var volumeKeysActive = false
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -79,30 +86,19 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            TacticalTheme {
                 val connected by gameClient.connected.collectAsState()
                 val myPlayerId by gameClient.myPlayerId.collectAsState()
                 val snapshot by gameClient.snapshot.collectAsState()
                 val errorText by gameClient.error.collectAsState()
                 val warningText by antiCheat.warningText.collectAsState()
 
-                LaunchedEffect(Unit) {
-                    gameClient.hitEvents.collect { ev ->
-                        if (ev.shooterId == gameClient.myPlayerId.value) {
-                            val isHead = ev.hitZone == HitZone.HEAD
-                            lastHitWasHeadshot = isHead
-                            hitMarkerTrigger += 1
-                            feedback.onHitConfirmed(isHead)
-                        }
-                        if (ev.targetId == gameClient.myPlayerId.value) {
-                            damageFlashTrigger += 1
-                            feedback.onDamaged()
-                        }
-                    }
-                }
-
                 val inActiveMatch = connected && snapshot.matchActive && myPlayerId != null
+                val myAlive = snapshot.players.firstOrNull { it.id == myPlayerId }?.alive ?: true
+                var previousAlive by remember { mutableStateOf(true) }
+
                 LaunchedEffect(inActiveMatch, snapshot.strictAntiCheat) {
+                    volumeKeysActive = inActiveMatch
                     setMatchScreenMode(inActiveMatch)
                     if (inActiveMatch && snapshot.strictAntiCheat) {
                         antiCheat.start()
@@ -111,25 +107,47 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Re-arma el monitor anti-trampa al reaparecer durante la partida
+                LaunchedEffect(inActiveMatch, myAlive) {
+                    if (inActiveMatch && !previousAlive && myAlive) {
+                        antiCheat.rearm()
+                    }
+                    previousAlive = myAlive
+                }
+
+                val leaveRoom: () -> Unit = {
+                    antiCheat.stop()
+                    gameClient.disconnect()
+                    stopHostServer()
+                    isHost = false
+                }
+
                 if (!hasCameraPermission) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF0A0D10))
+                            .background(Tac.Bg)
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = "Se requiere permiso de CAMARA para usar la mira tactica y detectar impactos.",
-                            color = Color(0xFFE6EDF3),
+                            text = "Se requiere permiso de CÁMARA para usar la mira táctica y detectar impactos.",
+                            color = Tac.Text,
                             fontFamily = FontFamily.Monospace
                         )
                         Button(
                             onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                            shape = RoundedCornerShape(2.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Tac.Accent),
                             modifier = Modifier.padding(top = 16.dp)
                         ) {
-                            Text("OTORGAR PERMISO", fontFamily = FontFamily.Monospace)
+                            Text(
+                                "OTORGAR PERMISO",
+                                color = Color.Black,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 } else if (inActiveMatch && myPlayerId != null) {
@@ -138,15 +156,24 @@ class MainActivity : ComponentActivity() {
                         myPlayerId = myPlayerId!!,
                         snapshot = snapshot,
                         warningText = warningText,
-                        hitMarkerTrigger = hitMarkerTrigger,
-                        lastHitWasHeadshot = lastHitWasHeadshot,
-                        damageFlashTrigger = damageFlashTrigger,
                         feedback = feedback,
+                        hitEvents = gameClient.hitEvents,
+                        hardwareEvents = hardwareBus.events,
                         onSwitchWeapon = { w -> gameClient.switchWeapon(w) },
-                        onShoot = { w, zone, acc, scale, h, s, v ->
-                            gameClient.sendShot(w, zone, acc, scale, h, s, v)
+                        onReload = { gameClient.reload() },
+                        onShoot = { w, shot, scale, h, s, v ->
+                            gameClient.sendShot(w, shot, scale, h, s, v)
                         },
                         onExitToLobby = { gameClient.resetMatch() }
+                    )
+                } else if (connected && snapshot.matchEnded && myPlayerId != null) {
+                    MatchSummaryScreen(
+                        isHost = isHost,
+                        myPlayerId = myPlayerId!!,
+                        snapshot = snapshot,
+                        onRematch = { gameClient.startMatch() },
+                        onBackToLobby = { gameClient.resetMatch() },
+                        onLeave = leaveRoom
                     )
                 } else {
                     LobbyScreen(
@@ -165,17 +192,48 @@ class MainActivity : ComponentActivity() {
                         onStartMatch = { gameClient.startMatch() },
                         onToggleAntiCheat = { enabled -> gameClient.setStrictAntiCheat(enabled) },
                         onToggleHeadshotsOnly = { enabled -> gameClient.setHeadshotsOnly(enabled) },
+                        onSetMatchRules = { killLimit, timeLimitSec ->
+                            gameClient.setMatchRules(killLimit, timeLimitSec)
+                        },
                         onChangeShirtColor = { color -> gameClient.setShirtColor(color) },
-                        onDisconnect = {
-                            antiCheat.stop()
-                            gameClient.disconnect()
-                            stopHostServer()
-                            isHost = false
-                        }
+                        onDisconnect = leaveRoom
                     )
                 }
             }
         }
+    }
+
+    /**
+     * Equivale a onKeyDown/onKeyUp pero intercepta las teclas físicas de volumen
+     * antes que Jetpack Compose durante la partida activa (evita mostrar la barra de volumen).
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (volumeKeysActive) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    when (event.action) {
+                        KeyEvent.ACTION_DOWN -> {
+                            if (event.repeatCount == 0) {
+                                hardwareBus.emit(HardwareButtonEvent.FIRE_DOWN)
+                            }
+                            return true
+                        }
+                        KeyEvent.ACTION_UP -> {
+                            hardwareBus.emit(HardwareButtonEvent.FIRE_UP)
+                            return true
+                        }
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        hardwareBus.emit(HardwareButtonEvent.SECONDARY_DOWN)
+                    }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun startHostAndConnect(playerName: String, shirtColor: ShirtColor) {
@@ -216,6 +274,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        volumeKeysActive = false
         antiCheat.stop()
         gameClient.close()
         stopHostServer()

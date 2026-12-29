@@ -1,11 +1,13 @@
 package com.camshooter.mvp.network
 
 import com.camshooter.mvp.model.GameJson
+import com.camshooter.mvp.model.HitZone
 import com.camshooter.mvp.model.MsgType
 import com.camshooter.mvp.model.NetMessage
 import com.camshooter.mvp.model.RoomSnapshot
 import com.camshooter.mvp.model.ShirtColor
 import com.camshooter.mvp.model.Weapon
+import com.camshooter.mvp.vision.ShotEvaluation
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -31,7 +33,9 @@ data class HitFeedbackEvent(
     val shooterId: String,
     val targetId: String,
     val hitZone: String,
-    val damage: Int
+    val damage: Int,
+    val pelletsHit: Int = 1,
+    val weaponId: String = Weapon.PISTOL.id
 )
 
 class GameClient {
@@ -95,9 +99,20 @@ class GameClient {
                                     val s = msg.playerId
                                     val t = msg.targetId
                                     val d = msg.damage ?: 0
-                                    val z = msg.hitZone ?: "TORSO"
+                                    val z = msg.hitZone ?: HitZone.TORSO
+                                    val pellets = msg.pelletsHit ?: 1
+                                    val wId = msg.weaponId ?: Weapon.PISTOL.id
                                     if (s != null && t != null) {
-                                        _hitEvents.tryEmit(HitFeedbackEvent(s, t, z, d))
+                                        _hitEvents.tryEmit(
+                                            HitFeedbackEvent(
+                                                shooterId = s,
+                                                targetId = t,
+                                                hitZone = z,
+                                                damage = d,
+                                                pelletsHit = pellets,
+                                                weaponId = wId
+                                            )
+                                        )
                                     }
                                 }
                             }
@@ -105,7 +120,7 @@ class GameClient {
                     }
                 }
             } catch (e: Exception) {
-                _error.value = "Error de conexion: ${e.message ?: "No se pudo conectar"}"
+                _error.value = "Error de conexión: ${e.message ?: "No se pudo conectar"}"
             } finally {
                 activeSession = null
                 _connected.value = false
@@ -131,6 +146,14 @@ class GameClient {
         NetMessage(type = MsgType.SET_HEADSHOTS_ONLY, headshotsOnly = enabled)
     )
 
+    fun setMatchRules(killLimit: Int, timeLimitSec: Int) = sendAsync(
+        NetMessage(
+            type = MsgType.SET_MATCH_RULES,
+            killLimit = killLimit,
+            timeLimitSec = timeLimitSec
+        )
+    )
+
     fun setShirtColor(color: ShirtColor) = sendAsync(
         NetMessage(type = MsgType.SET_SHIRT_COLOR, shirtColorId = color.id)
     )
@@ -139,10 +162,11 @@ class GameClient {
         NetMessage(type = MsgType.SWITCH_WEAPON, weaponId = weapon.id)
     )
 
+    fun reload() = sendAsync(NetMessage(type = MsgType.RELOAD))
+
     fun sendShot(
         weapon: Weapon,
-        hitZone: String,
-        accuracyFactor: Float,
+        shot: ShotEvaluation,
         bodyScaleNorm: Float,
         sampleHue: Float?,
         sampleSat: Float?,
@@ -151,8 +175,9 @@ class GameClient {
         NetMessage(
             type = MsgType.SHOOT,
             weaponId = weapon.id,
-            hitZone = hitZone,
-            accuracyFactor = accuracyFactor,
+            hitZone = shot.primaryZone,
+            pelletZones = shot.pelletZones,
+            accuracyFactor = shot.accuracy,
             bodyScaleNorm = bodyScaleNorm,
             sampleHue = sampleHue,
             sampleSat = sampleSat,

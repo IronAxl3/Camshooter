@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="32dp"
+    android:viewportWidth="64"
+    android:viewportHeight="32">
+    <!-- Culata, cuerpo y cañón largo -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M2,13 L15,11 H59 V14 H48 V15 H31 L29,17 H22 L16,24 H11 L13,17 L2,21 Z" />
+    <!-- Guardamanos corredizo (bombeo) -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M34,15.5 H46 V19 H34 Z" />
+    <!-- Tubo de cargador inferior -->
+    <path
+        android:fillColor="#E6EDF3"
+        android:pathData="M46,14.5 H53 V16.5 H46 Z" />
+</vector>

@@ -50,6 +50,13 @@ class AntiCheatMonitor(
         _warningText.value = null
     }
 
+    fun rearm() {
+        violationSent = false
+        proximityBlockedSinceMs = null
+        hiddenTiltSinceMs = null
+        _warningText.value = null
+    }
+
     fun notifyAppBackgrounded() {
         if (active && !violationSent) {
             violationSent = true
